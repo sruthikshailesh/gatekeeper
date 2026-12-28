@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0
+
+**Added**
+- `gatekeeper hook` checks the shell and file tools built into Codex and Claude Code
+- The `command` type allows exact shell commands. Its parser is compared with bash, dash and zsh on random input
+- `ask: true` makes a call wait for a person
+- Local paths are checked again after following symbolic links
+
+**Fixed**
+- Error messages, resources and prompts are now checked for hidden instructions too
+- The HTTP proxy reuses its connections, and no longer fails when a tool replies with something that is not real JSON
+- `lint` no longer mistakes arguments like `description` for code
+
 ## 0.3.0
 
 **Added**

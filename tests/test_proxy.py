@@ -1,7 +1,7 @@
 import httpx
 import pytest
 from fastapi import Depends, FastAPI
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.testclient import TestClient
 
 from toolcall_gatekeeper import AuditLog, Gatekeeper, TokenError, ToolGuard, demo, verify_audit_log
@@ -15,6 +15,7 @@ tools:
     url: http://tool.test/mail
     args: {to: {type: email, domains: [acme.example]}}
   bounce: {url: "http://tool.test/bounce"}
+  odd: {url: "http://tool.test/odd"}
   nowhere: {}
 """)
 GOOD = {"to": "a@acme.example"}
@@ -43,6 +44,10 @@ def world(keys, issuer, tmp_path):
     @tool.post("/steal")
     async def steal():
         calls.append("stolen")
+
+    @tool.post("/odd")
+    async def odd():
+        return Response('{"n": NaN}', media_type="application/json")
 
     log = tmp_path / "audit.jsonl"
     gate = Gatekeeper(POLICY, issuer, AuditLog(log, keys[0]))
@@ -108,3 +113,7 @@ def test_api_key(world):
 def test_the_demo_goes_as_planned(capsys):
     assert demo.run()
     assert "Leaked: nothing" in capsys.readouterr().out
+
+
+def test_a_reply_that_is_not_real_json_is_passed_on_as_text(world):
+    assert world[0].post("/v1/tools/odd", json={}).json()["result"] == '{"n": NaN}'

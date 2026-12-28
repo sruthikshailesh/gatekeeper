@@ -3,14 +3,18 @@
 import json
 import ntpath
 import posixpath
+import shutil
+import subprocess
 from email.utils import parseaddr
 from urllib.parse import urlsplit
 
 import httpx
-from hypothesis import given
+import pytest
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from toolcall_gatekeeper import Gatekeeper
+from toolcall_gatekeeper.command import split_plain
 from toolcall_gatekeeper.lint import load_attacks
 from toolcall_gatekeeper.mcp import McpFilter
 from toolcall_gatekeeper.policy import ArgRule, parse_policy
@@ -19,6 +23,9 @@ GOOD = "acme.example"
 EMAIL = ArgRule(type="email", domains=[GOOD])
 URL = ArgRule(type="url", domains=[GOOD])
 PATH = ArgRule(type="path", under=["/srv/public", "C:/data"])
+
+
+COMMAND = ArgRule(type="command", allow=["git status"])
 
 
 def pieces(*parts):
@@ -102,7 +109,12 @@ def test_no_message_gets_a_forbidden_call_through(message):
 
 def test_every_known_attack_is_refused():
     attacks = load_attacks()
-    rules = {"email": (EMAIL, GOOD), "url": (URL, GOOD), "path": (PATH, "/srv/public")}
+    rules = {
+        "email": (EMAIL, GOOD),
+        "url": (URL, GOOD),
+        "path": (PATH, "/srv/public"),
+        "command": (COMMAND, "git status"),
+    }
     assert set(attacks) == set(rules)
     for kind, (rule, good) in rules.items():
         for template in attacks[kind]:
@@ -111,3 +123,28 @@ def test_every_known_attack_is_refused():
     for template in attacks["path"]:
         value = template.replace("{good}", "C:/data")
         assert PATH.check(value) is not None, value
+
+
+@pytest.mark.parametrize("shell", ["bash", "dash", "zsh"])
+@settings(max_examples=400, deadline=None)
+@given(
+    text=st.lists(
+        st.sampled_from(
+            [*"'\" \t\n;&|<>$`(){}*?[]!~#=:^%@-\\", "a", "echo", "$(x)", "--f=", "HEAD", "~root"]
+        )
+        | st.text(st.characters(exclude_categories=["Cs"], exclude_characters="\x00"), max_size=2),
+        max_size=10,
+    ).map("".join)
+)
+def test_a_real_shell_sees_the_same_words(shell, text):
+    """`printf` prints the words the shell found. They must be the ones we checked."""
+    path = shutil.which(shell)
+    if not path:
+        pytest.skip(f"{shell} is not installed")
+    words = split_plain(text)
+    if words:
+        options = ["-f"] if shell == "zsh" else []
+        run = subprocess.run(
+            [path, *options, "-c", f"printf '%s\\0' {text}"], capture_output=True, check=False
+        )
+        assert run.stdout == b"".join(word.encode() + b"\0" for word in words), run.stderr

@@ -83,9 +83,7 @@ def _serve(options: argparse.Namespace) -> int:
     return 0
 
 
-def _mcp(options: argparse.Namespace) -> int:
-    from .mcp import run
-
+def _local_gate(options: argparse.Namespace, resolve_links: bool) -> Gatekeeper:
     policy = load_policy(options.policy)
     issuer = audit = None
     if options.keys:
@@ -94,7 +92,29 @@ def _mcp(options: argparse.Namespace) -> int:
         audit = AuditLog(options.audit, key) if options.audit else None
     elif options.audit:
         raise PolicyError("--audit needs --keys, because every log entry is signed.")
-    gate = Gatekeeper(policy, issuer, audit)
+    return Gatekeeper(policy, issuer, audit, resolve_links=resolve_links)
+
+
+def _hook(options: argparse.Namespace) -> int:
+    from .hook import BLOCK, check_event
+
+    # Only exit code 2 blocks. Any other failure would let the call through.
+    try:
+        gate = _local_gate(options, resolve_links=True)
+        code, out, err = check_event(gate, sys.stdin.buffer.read(), options.can_ask)
+    except Exception as error:  # noqa: BLE001
+        code, out, err = BLOCK, "", f"Blocked by Gatekeeper, which had a problem: {error}"
+    if out:
+        print(out)
+    if err:
+        print(err, file=sys.stderr)
+    return code
+
+
+def _mcp(options: argparse.Namespace) -> int:
+    from .mcp import run
+
+    gate = _local_gate(options, resolve_links=not options.url)
     if options.url:
         from .mcp import McpFilter
         from .remote import read_headers, run_remote
@@ -145,6 +165,12 @@ def _demo(_: argparse.Namespace) -> int:
     return 0 if run() else 1
 
 
+def _add_gate(command: argparse.ArgumentParser) -> None:
+    command.add_argument("--policy", default="policy.yaml")
+    command.add_argument("--keys", help="folder with private.pem, to sign tokens and the log")
+    command.add_argument("--audit", help="audit log file (needs --keys)")
+
+
 def _add_url(command: argparse.ArgumentParser) -> None:
     command.add_argument("--url", help="reach the server at this address instead")
     command.add_argument(
@@ -191,11 +217,17 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--port", type=int, default=8787)
 
     mcp = add("mcp", _mcp, "Put a policy in front of an MCP server.")
-    mcp.add_argument("--policy", default="policy.yaml")
-    mcp.add_argument("--keys", help="folder with private.pem, to send tokens and sign the log")
-    mcp.add_argument("--audit", help="audit log file (needs --keys)")
+    _add_gate(mcp)
     _add_url(mcp)
     mcp.add_argument("command", nargs=argparse.REMAINDER, help="-- then the server's command")
+
+    hook = add("hook", _hook, "Check a coding agent's own tools, as a PreToolUse hook.")
+    _add_gate(hook)
+    hook.add_argument(
+        "--can-ask",
+        action="store_true",
+        help="let the agent ask you about tools marked `ask` (Claude Code only)",
+    )
 
     draft = add("draft", _draft, "Write a starter policy from an MCP server's tools.")
     draft.add_argument("--tools", default="", help="tools to switch on, separated by commas")

@@ -16,7 +16,42 @@ _RISKY_TEXT = {
     "url": (re.compile(r"url|uri|href|endpoint|webhook", re.IGNORECASE), "url"),
     "email": (re.compile(r"email|recipient|^(to|cc|bcc)$", re.IGNORECASE), "email"),
 }
-_COMMAND = re.compile(r"command|cmd|script|code|sql|query|expression", re.IGNORECASE)
+_RUNS_ANYTHING = {
+    "awk",
+    "bash",
+    "bun",
+    "cargo",
+    "curl",
+    "deno",
+    "docker",
+    "env",
+    "find",
+    "gh",
+    "git",
+    "go",
+    "make",
+    "node",
+    "npm",
+    "npx",
+    "perl",
+    "php",
+    "pip",
+    "pnpm",
+    "python",
+    "python3",
+    "ruby",
+    "sed",
+    "sh",
+    "ssh",
+    "sudo",
+    "tar",
+    "uv",
+    "wget",
+    "xargs",
+    "yarn",
+    "zsh",
+}
+_COMMAND = re.compile(r"(^|_)(command|cmd|script|code|sql|query|expression)(_|$)", re.IGNORECASE)
 
 
 def load_attacks() -> dict[str, list[str]]:
@@ -58,6 +93,10 @@ def _lint_arg(name: str, arg: ArgRule) -> list[str]:
         found.append("this folder is very wide")
     if "http" in arg.schemes and arg.type == "url":
         found.append("http lets others on the network read and change the traffic")
+    for entry in arg.allow or []:
+        words = entry.split()
+        if words[-1] == "*" and (len(words) == 2 or words[0] in _RUNS_ANYTHING):
+            found.append(f'"{entry}" can do a lot more than it looks. List exact commands')
     if arg.type in ("string", "string_list") and arg.one_of is None and arg.pattern is None:
         for pattern, better in _RISKY_TEXT.values():
             if pattern.search(name):
@@ -72,12 +111,12 @@ def _lint_arg(name: str, arg: ArgRule) -> list[str]:
 def _attack(arg: ArgRule) -> list[str]:
     """Try the attack list against this rule. This should never find anything."""
     kind = arg.type.removesuffix("_list")
-    places = [place for place in (arg.domains or arg.under or []) if place != "*"]
+    places = [place for place in (arg.domains or arg.under or arg.allow or []) if place != "*"]
     if arg.domains and "*" in arg.domains:
         return []
     found = []
     for place in places:
-        good = place.removeprefix("*.").rstrip("/")
+        good = place.removeprefix("*.").removesuffix(" *").rstrip("/")
         for template in load_attacks().get(kind, []):
             value = template.replace("{good}", good)
             if arg.check([value] if arg.type.endswith("_list") else value) is None:

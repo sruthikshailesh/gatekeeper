@@ -1,0 +1,9 @@
+# For Codex's own shell, through `gatekeeper hook`.
+version: 1
+tools:
+  Bash:
+    args:
+      # Exactly these commands. "git log *" would allow any words after it.
+      command:
+        type: command
+        allow: [git status, git diff, git log --oneline, npm test]

@@ -1,0 +1,27 @@
+# For Claude Code's own tools, through `gatekeeper hook`.
+# Change /Users/you/project to your own folder.
+version: 1
+tools:
+  Bash:
+    args:
+      # Exactly these commands. "git log *" would allow any words after it.
+      command:
+        type: command
+        allow: [git status, git diff, git log --oneline, npm test]
+      description: {type: string, required: false}
+      timeout: {type: number, required: false}
+      run_in_background: {type: boolean, required: false}
+  Read:
+    args:
+      file_path: {type: path, under: [/Users/you/project]}
+      offset: {type: number, required: false}
+      limit: {type: number, required: false}
+  Write:
+    ask: true
+    args:
+      file_path: {type: path, under: [/Users/you/project/src]}
+      content: {type: string, max_length: 200000}
+  WebFetch:
+    args:
+      url: {type: url, domains: [docs.python.org, developer.mozilla.org]}
+      prompt: {type: string, required: false}
