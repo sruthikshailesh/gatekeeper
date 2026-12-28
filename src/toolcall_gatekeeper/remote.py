@@ -150,8 +150,9 @@ async def _relay(filter_: _Filter, url: str, headers: dict[str, str]) -> None:
 
 
 def run_remote(filter_: _Filter, url: str, headers: dict[str, str]) -> int:
+    check_url(url)
     try:
-        anyio.run(_relay, filter_, check_url(url), headers)
+        anyio.run(_relay, filter_, url, headers)
     except Exception as error:  # noqa: BLE001 - say what went wrong, then stop
         cause: BaseException = error
         while inner := getattr(cause, "exceptions", None):  # an ExceptionGroup

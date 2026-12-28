@@ -53,7 +53,15 @@ gatekeeper draft --tools read_text_file,list_directory -- \
 
 Open `policy.yaml` and replace every `EDIT-ME`. The tools you did not name are there too, commented out. Until you edit it, the draft allows no folders or domains. There is a finished one in [`examples/`](examples/filesystem-read-only.yaml).
 
-**2. Put `gatekeeper mcp --policy ... --` in front of the server's command**
+**2. Check the policy**
+
+```bash
+gatekeeper lint --policy policy.yaml
+```
+
+It points out rules that allow more than they should, such as a whole disk, any domain or unchecked text, and tries [known tricks](src/toolcall_gatekeeper/attacks.json) against your allowlists.
+
+**3. Put `gatekeeper mcp --policy ... --` in front of the server's command**
 
 Codex:
 
@@ -69,15 +77,7 @@ claude mcp add files -- gatekeeper mcp --policy /full/path/policy.yaml -- \
   npx -y @modelcontextprotocol/server-filesystem /Users/you/project
 ```
 
-Remove the old, unprotected entry for that server, or the agent can still use it.
-
-**3. Check the policy**
-
-```bash
-gatekeeper lint --policy policy.yaml
-```
-
-It points out rules that allow more than they should, such as a whole disk, any domain or unchecked text, and tries [known tricks](src/toolcall_gatekeeper/attacks.json) against your allowlists.
+If you installed Gatekeeper in a virtual environment, use its full path (`which gatekeeper`), because the client may not see it otherwise. Remove the old, unprotected entry for that server, or the agent can still use it.
 
 **Servers with a URL** need the `remote` extra (`toolcall-gatekeeper[remote]`). Use `--url` in place of the command, and keep the secret in an environment variable:
 
