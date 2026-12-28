@@ -9,7 +9,7 @@ description = "A zero-trust firewall for AI agents' tool calls: a plain-code pol
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 authors = [{ name = "Sruthik Shailesh" }, { name = "Team Gatekeeper" }]
 keywords = ["ai-agents", "prompt-injection", "security", "mcp", "codex", "tool-calling", "zero-trust", "jwt"]
 dependencies = ["pydantic>=2.6", "PyJWT[crypto]>=2.8", "PyYAML>=6.0"]

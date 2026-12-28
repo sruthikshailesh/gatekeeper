@@ -10,6 +10,9 @@
 - Windows paths in policies
 - Type hints for users of the library
 
+**Changed**
+- Python 3.11 is now the oldest supported version. 3.10 has reached its end of life
+
 **Fixed**
 - Warnings about hidden instructions now also cover structured results, embedded files, tool descriptions and server instructions. Codex showed the model only the structured part, so it missed them before
 - Values that are not plain JSON are denied instead of raising an error

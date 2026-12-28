@@ -14,7 +14,7 @@ AI agents read emails, web pages and documents, and any of those can hide instru
 
 ## See the attack
 
-You need Python 3.10 or newer.
+You need Python 3.11 or newer.
 
 ```bash
 pip install "toolcall-gatekeeper[server] @ git+https://github.com/sruthikshailesh/gatekeeper"
