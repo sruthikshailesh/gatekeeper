@@ -1,0 +1,250 @@
+"""The policy engine: decides allow or deny in plain code.
+
+Everything is denied unless the policy allows it. A tool, an argument or a
+destination that the policy does not name is refused.
+"""
+
+from __future__ import annotations
+
+import math
+import posixpath
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+from urllib.parse import urlsplit
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+# Deliberately stricter than the RFCs: one plain address, no display names,
+# comments, quoting or non-ASCII look-alikes.
+_EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@([A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+)")
+_HOST = re.compile(r"[A-Za-z0-9.\-]+")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+DEFAULT_MAX_LENGTH = 10_000
+
+# Which settings make sense for which argument type.
+_SETTINGS = {
+    "string": {"max_length", "one_of", "pattern"},
+    "integer": {"min", "max", "one_of"},
+    "number": {"min", "max", "one_of"},
+    "boolean": set(),
+    "email": {"domains"},
+    "email_list": {"domains", "max_items"},
+    "url": {"domains", "schemes"},
+    "path": {"under"},
+}
+
+
+class PolicyError(ValueError):
+    """The policy file is missing, malformed or contradictory."""
+
+
+@dataclass(frozen=True)
+class Verdict:
+    allowed: bool
+    rule: str
+    reason: str
+
+
+class ArgRule(BaseModel):
+    """What one argument of a tool may contain."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["string", "integer", "number", "boolean", "email", "email_list", "url", "path"]
+    required: bool = True
+    max_length: int | None = Field(default=None, ge=0)
+    one_of: list[Any] | None = None
+    pattern: str | None = None
+    min: float | None = None
+    max: float | None = None
+    domains: list[str] | None = None
+    max_items: int = Field(default=20, ge=1)
+    schemes: list[str] = ["https"]
+    under: list[str] | None = None
+
+    @model_validator(mode="after")
+    def _settings_fit_type(self) -> ArgRule:
+        extra = self.model_fields_set - {"type", "required"} - _SETTINGS[self.type]
+        if extra:
+            raise ValueError(f"{', '.join(sorted(extra))} cannot be used with type {self.type}")
+        if self.type in ("email", "email_list", "url") and not self.domains:
+            raise ValueError(f'type {self.type} needs "domains" (use ["*"] to allow any)')
+        if self.type == "path":
+            if not self.under:
+                raise ValueError('type path needs "under", the folders it may use')
+            if any(not root.startswith("/") for root in self.under):
+                raise ValueError('every folder in "under" must be an absolute path')
+        if self.pattern is not None:
+            try:
+                re.compile(self.pattern)
+            except re.error as error:
+                raise ValueError(f"pattern is not a valid regular expression: {error}") from error
+        return self
+
+    def check(self, value: Any) -> tuple[str, str] | None:
+        """Return (rule, reason) if the value breaks this rule, else None."""
+        return getattr(self, f"_check_{self.type}")(value)
+
+    def _check_string(self, value: Any) -> tuple[str, str] | None:
+        if not isinstance(value, str):
+            return "wrong_type", "must be text"
+        if len(value) > (DEFAULT_MAX_LENGTH if self.max_length is None else self.max_length):
+            return "too_long", "is too long"
+        if self.one_of is not None and value not in self.one_of:
+            return "value_not_in_allowlist", "is not one of the allowed values"
+        if self.pattern is not None and not re.fullmatch(self.pattern, value):
+            return "pattern_mismatch", "does not match the required pattern"
+        return None
+
+    def _check_integer(self, value: Any) -> tuple[str, str] | None:
+        if isinstance(value, bool) or not isinstance(value, int):
+            return "wrong_type", "must be a whole number"
+        return self._check_range(value)
+
+    def _check_number(self, value: Any) -> tuple[str, str] | None:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return "wrong_type", "must be a number"
+        if isinstance(value, float) and not math.isfinite(value):
+            return "wrong_type", "must be a finite number"
+        return self._check_range(value)
+
+    def _check_range(self, value: float) -> tuple[str, str] | None:
+        if self.min is not None and value < self.min:
+            return "out_of_range", f"is below the minimum of {self.min:g}"
+        if self.max is not None and value > self.max:
+            return "out_of_range", f"is above the maximum of {self.max:g}"
+        if self.one_of is not None and value not in self.one_of:
+            return "value_not_in_allowlist", "is not one of the allowed values"
+        return None
+
+    def _check_boolean(self, value: Any) -> tuple[str, str] | None:
+        return None if isinstance(value, bool) else ("wrong_type", "must be true or false")
+
+    def _check_email(self, value: Any) -> tuple[str, str] | None:
+        match = _EMAIL.fullmatch(value) if isinstance(value, str) else None
+        if not match:
+            return "invalid_email", "is not a single plain email address"
+        return self._check_domain(match.group(1))
+
+    def _check_email_list(self, value: Any) -> tuple[str, str] | None:
+        if not isinstance(value, list) or not value:
+            return "wrong_type", "must be a list of email addresses"
+        if len(value) > self.max_items:
+            return "too_many_items", f"has more than {self.max_items} addresses"
+        for item in value:
+            if problem := self._check_email(item):
+                return problem
+        return None
+
+    def _check_url(self, value: Any) -> tuple[str, str] | None:
+        # Backslashes, spaces and control characters are read differently by
+        # different URL parsers, which is a classic way around an allowlist.
+        if not isinstance(value, str) or _CONTROL.search(value) or "\\" in value or " " in value:
+            return "invalid_url", "is not a plain URL"
+        try:
+            parts = urlsplit(value)
+            host, port = parts.hostname, parts.port
+        except ValueError:
+            return "invalid_url", "is not a plain URL"
+        if not host or "@" in parts.netloc or not _HOST.fullmatch(host):
+            return "invalid_url", "is not a plain URL"
+        if parts.scheme not in self.schemes:
+            return "scheme_not_allowed", f"must use {' or '.join(self.schemes)}"
+        if port is not None and port != {"http": 80, "https": 443}.get(parts.scheme):
+            return "port_not_allowed", "uses a port that is not the default"
+        return self._check_domain(host)
+
+    def _check_path(self, value: Any) -> tuple[str, str] | None:
+        if not isinstance(value, str) or _CONTROL.search(value) or "\\" in value:
+            return "invalid_path", "is not a plain path"
+        if not value.startswith("/") or ".." in value.split("/"):
+            return "invalid_path", 'must be an absolute path without ".."'
+        path = "/" + posixpath.normpath(value).lstrip("/")
+        for root in self.under or []:
+            root = "/" + posixpath.normpath(root).lstrip("/")
+            if path == root or path.startswith(root.rstrip("/") + "/"):
+                return None
+        return "path_not_in_allowlist", "is outside the allowed folders"
+
+    def _check_domain(self, domain: str) -> tuple[str, str] | None:
+        domain = domain.lower()
+        for allowed in self.domains or []:
+            allowed = allowed.lower()
+            if allowed == "*" or domain == allowed:
+                return None
+            if allowed.startswith("*.") and domain.endswith(allowed[1:]):
+                return None
+        return "domain_not_in_allowlist", f"uses {domain}, which is not an allowed domain"
+
+
+class ToolRule(BaseModel):
+    """One tool the agent may call."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    url: str | None = None
+    args: dict[str, ArgRule] = {}
+
+
+class Policy(BaseModel):
+    """Every tool the agent may call. Anything not listed is denied."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version: Literal[1]
+    tools: dict[str, ToolRule]
+
+    def evaluate(self, tool: str, args: Any) -> Verdict:
+        rule = self.tools.get(tool) if isinstance(tool, str) else None
+        if rule is None:
+            return Verdict(False, "tool_not_in_allowlist", "This tool is not in the policy.")
+        if not isinstance(args, dict):
+            return Verdict(False, "wrong_type", "The arguments must be an object.")
+        for name in args:
+            if name not in rule.args:
+                return Verdict(False, "unexpected_argument", f"{name[:80]!r} is not in the policy.")
+        for name, arg_rule in rule.args.items():
+            if name not in args:
+                if arg_rule.required:
+                    return Verdict(False, "missing_argument", f"{name!r} is required.")
+                continue
+            if problem := arg_rule.check(args[name]):
+                return Verdict(False, problem[0], f"{name!r} {problem[1]}.")
+        return Verdict(True, "allowed_by_policy", "Every argument is within the policy.")
+
+
+class _StrictLoader(yaml.SafeLoader):
+    """YAML normally lets a repeated key silently replace the first one."""
+
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict:
+        seen = set()
+        for key_node, _ in node.value:
+            key = self.construct_object(key_node, deep=True)
+            if key in seen:
+                raise PolicyError(f"{key!r} appears twice (line {key_node.start_mark.line + 1})")
+            seen.add(key)
+        return super().construct_mapping(node, deep)
+
+
+def parse_policy(text: str) -> Policy:
+    try:
+        return Policy.model_validate(yaml.load(text, Loader=_StrictLoader))
+    except yaml.YAMLError as error:
+        raise PolicyError(f"The policy is not valid YAML: {error}") from error
+    except ValidationError as error:
+        lines = [
+            f"  {'.'.join(str(part) for part in item['loc']) or 'policy'}: {item['msg']}"
+            for item in error.errors()
+        ]
+        raise PolicyError("The policy has problems:\n" + "\n".join(lines)) from error
+
+
+def load_policy(path: str | Path) -> Policy:
+    try:
+        return parse_policy(Path(path).read_text(encoding="utf-8"))
+    except OSError as error:
+        raise PolicyError(f"Could not read {path}: {error.strerror}") from error
