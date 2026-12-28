@@ -26,5 +26,7 @@ For anything bigger than a small fix, open an issue first.
 | `tokens.py` | Signs and verifies tokens |
 | `gate.py` | Policy, then log, then token |
 | `guard.py` | The check inside a tool |
+| `mcp.py` | The filter in front of MCP servers |
+| `draft.py` | Writes a starter policy from a server's tools |
 | `proxy.py` | The HTTP proxy |
 | `audit.py`, `scanner.py`, `demo.py`, `cli.py` | As named |

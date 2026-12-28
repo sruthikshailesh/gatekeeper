@@ -2,9 +2,15 @@
 
 A zero-trust firewall for AI agents' tool calls.
 
-AI agents read emails, web pages and documents, and any of those can hide instructions that hijack the agent. Gatekeeper assumes that will happen. Plain code, not another model, decides whether each tool call is allowed, and **the tool itself refuses any call without a valid single-use token**, even one that skips the proxy.
+AI agents read emails, web pages and documents, and any of those can hide instructions that hijack the agent. Gatekeeper assumes that will happen. Plain code, not another model, decides whether each tool call is allowed. For tools you write yourself, it goes further: **the tool refuses any call without a valid single-use token**, even one that skips Gatekeeper.
 
-> **Early release (0.1).** The API may change, and nobody has independently audited the code yet.
+| You have | Use | Your code changes |
+| --- | --- | --- |
+| An MCP server in Codex, Claude Code or another client | [`gatekeeper mcp`](#protect-an-mcp-server) | None |
+| Python tools in LangChain, the OpenAI Agents SDK or your own agent | [`@gate.protect`](#protect-python-functions) | One line per tool |
+| Tools behind an HTTP API | [`gatekeeper serve`](#protect-an-http-tool-with-tokens) and a tool guard | A few lines per tool |
+
+> **Early release (0.2).** The API may change, and nobody has independently audited the code yet.
 
 ## See the attack
 
@@ -34,23 +40,68 @@ With Gatekeeper
 
 The servers, policy checks and tokens are real. The agent is a script that plays the worst case, a model that obeys whatever it reads, so the demo needs no API key. No email is sent.
 
-## How it works
+## Protect an MCP server
 
-```text
-agent ──call──▶ Gatekeeper ──call + token──▶ tool
-                 1. policy: allow or deny     3. checks the token itself
-                 2. signs a one-use token
+Gatekeeper sits between your AI client and any MCP server that runs as a local command. The model only sees the tools you allow, and every call is checked before it reaches the server.
+
+**1. Draft a policy from the server's own tools**
+
+```bash
+gatekeeper draft --tools read_text_file,list_directory -- \
+  npx -y @modelcontextprotocol/server-filesystem /Users/you/project > policy.yaml
 ```
 
-1. **Policy.** Every tool, argument and destination must be on your allowlist. Everything else is denied.
-2. **Token.** An allowed call gets an RS256 token that lasts 20 seconds by default (30 at most), works once, and fits only that tool with those exact arguments. The agent never sees it.
-3. **Tool check.** The tool verifies the token with a public key, so it cannot create tokens.
+Open `policy.yaml` and replace every `EDIT-ME`. The tools you did not name are there too, commented out. Until you edit it, the draft allows no folders or domains. There is a finished one in [`examples/`](examples/filesystem-read-only.yaml).
 
-Every decision also goes into a signed, chained audit log. It records a hash of allowed arguments, never the arguments or tokens.
+**2. Put `gatekeeper mcp --policy ... --` in front of the server's command**
 
-A small scanner flags common hidden instructions in tool results. It is only a hint, and it never allows or blocks anything.
+Codex:
 
-## Use it
+```bash
+codex mcp add files -- gatekeeper mcp --policy /full/path/policy.yaml -- \
+  npx -y @modelcontextprotocol/server-filesystem /Users/you/project
+```
+
+Claude Code:
+
+```bash
+claude mcp add files -- gatekeeper mcp --policy /full/path/policy.yaml -- \
+  npx -y @modelcontextprotocol/server-filesystem /Users/you/project
+```
+
+Remove the old, unprotected entry for that server, or the agent can still use it.
+
+When a call is blocked, the model gets a clear reason:
+
+```text
+Blocked by Gatekeeper (path_not_in_allowlist): 'path' is outside the allowed folders.
+```
+
+Good to know:
+
+- It works with the 2026-07-28 version of MCP and with the older handshake versions.
+- Resources, prompts and requests from the server to the client are off. Turn on what you need, for example `mcp_methods: ["resources/*"]`.
+- Results that look like they hold hidden instructions reach the model with a warning attached.
+- Add `--keys` and `--audit` for a signed log. MCP servers you write yourself can then demand the token with `ToolGuard.verify_mcp(meta, args)`.
+- Servers you reach by URL are not supported yet.
+
+## Protect Python functions
+
+```python
+from toolcall_gatekeeper import Gatekeeper, load_policy
+
+gate = Gatekeeper(load_policy("policy.yaml"))
+
+
+@gate.protect
+def send_email(to: str, subject: str, body: str) -> str:
+    """Send an email."""
+    ...
+```
+
+The policy finds the function by its name. A call outside the policy raises `ToolDenied` and the function never runs. Names, types and docs are kept, so you can still pass it to LangChain's `tool()` or the OpenAI Agents SDK's `function_tool()`. This guards calls made through the function, not other code in the same program.
+
+## Protect an HTTP tool with tokens
 
 **1. Create a policy and keys**
 
@@ -125,17 +176,35 @@ gatekeeper verify-log audit.jsonl
 
 You can also skip the proxy and call `Gatekeeper.authorize(tool, args)` from Python. Then your own code holds the token, so keep it away from the model.
 
+## How it works
+
+```text
+agent ──call──▶ Gatekeeper ──call + token──▶ tool
+                 1. policy: allow or deny     3. checks the token itself
+                 2. signs a one-use token
+```
+
+1. **Policy.** Every tool, argument and destination must be on your allowlist. Everything else is denied.
+2. **Token.** An allowed call gets an RS256 token that lasts 20 seconds by default (30 at most), works once, and fits only that tool with those exact arguments. The agent never sees it.
+3. **Tool check.** The tool verifies the token with a public key, so it cannot create tokens.
+
+Every decision also goes into a signed, chained audit log. It records a hash of allowed arguments, never the arguments or tokens.
+
+A small scanner flags common hidden instructions in tool results. It is only a hint, and it never allows or blocks anything.
+
 ## Policy reference
 
 | Type | Settings |
 | --- | --- |
 | `string` | `max_length` (10,000 by default), `one_of`, `pattern` (must match the whole value) |
+| `string_list` | the same, for each item, plus `max_items` (20 by default) |
 | `integer`, `number` | `min`, `max`, `one_of` |
 | `boolean` | |
 | `email` | `domains` (required) |
 | `email_list` | `domains` (required), `max_items` (20 by default) |
 | `url` | `domains` (required), `schemes` (`https` by default) |
-| `path` | `under` (required): the folders it may use |
+| `path`, `path_list` | `under` (required): the folders it may use. Paths like `/home/you/x`, not Windows paths |
+| `any` | None. The value is not checked at all |
 
 Arguments are required unless you set `required: false`. In `domains`, `acme.com` matches only itself, `*.acme.com` matches its subdomains, and `*` matches anything.
 
@@ -143,6 +212,7 @@ Arguments are required unless you set `required: false`. In `domains`, `acme.com
 
 - **Misuse inside the policy.** If `acme.com` is allowed, a hijacked agent can still send something harmful to someone at `acme.com`.
 - **Tools without the guard.** A tool that does not check tokens can still be called directly.
+- **An agent with a shell.** If it can run any command, it can start an MCP server itself and skip Gatekeeper. Limit its shell as well.
 - **Credentials the agent already holds.** Keep real API keys in the tools, not in the agent.
 - **A stolen private key.** Whoever has `private.pem` can sign tokens.
 - **Symbolic links.** `path` checks the text of a path, not where a link on disk leads.
@@ -152,10 +222,10 @@ Found a way through? See [SECURITY.md](SECURITY.md).
 
 ## What's next
 
-- An MCP server wrapper
-- Ready-made policies for common tools
+- MCP servers reached by URL
 - Human approval for risky calls
-- A LangGraph example and a Node SDK
+- Tested policies for more MCP servers
+- A Node SDK
 
 ## Contributing
 

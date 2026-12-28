@@ -1,3 +1,4 @@
+import os
 import threading
 import time
 
@@ -112,6 +113,7 @@ def test_token_life_is_capped(keys):
 
 def test_keys_are_private_and_never_overwritten(tmp_path):
     private, _ = write_keys(tmp_path)
-    assert private.stat().st_mode & 0o077 == 0
+    if os.name == "posix":
+        assert private.stat().st_mode & 0o077 == 0
     with pytest.raises(FileExistsError):
         write_keys(tmp_path)

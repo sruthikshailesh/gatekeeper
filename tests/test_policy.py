@@ -152,3 +152,12 @@ def test_long_text_is_denied():
 def test_bad_policies_are_refused_when_loaded(text):
     with pytest.raises(PolicyError):
         parse_policy(text)
+
+
+def test_the_example_policies_load():
+    from pathlib import Path
+
+    from toolcall_gatekeeper import load_policy
+
+    examples = list(Path(__file__).parents[1].joinpath("examples").glob("*.yaml"))
+    assert examples and all(load_policy(path).tools for path in examples)

@@ -27,7 +27,9 @@ DEFAULT_MAX_LENGTH = 10_000
 
 # Which settings make sense for which argument type.
 _SETTINGS = {
+    "any": set(),
     "string": {"max_length", "one_of", "pattern"},
+    "string_list": {"max_length", "one_of", "pattern", "max_items"},
     "integer": {"min", "max", "one_of"},
     "number": {"min", "max", "one_of"},
     "boolean": set(),
@@ -35,6 +37,7 @@ _SETTINGS = {
     "email_list": {"domains", "max_items"},
     "url": {"domains", "schemes"},
     "path": {"under"},
+    "path_list": {"under", "max_items"},
 }
 
 
@@ -54,7 +57,19 @@ class ArgRule(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["string", "integer", "number", "boolean", "email", "email_list", "url", "path"]
+    type: Literal[
+        "any",
+        "string",
+        "string_list",
+        "integer",
+        "number",
+        "boolean",
+        "email",
+        "email_list",
+        "url",
+        "path",
+        "path_list",
+    ]
     required: bool = True
     max_length: int | None = Field(default=None, ge=0)
     one_of: list[Any] | None = None
@@ -73,9 +88,9 @@ class ArgRule(BaseModel):
             raise ValueError(f"{', '.join(sorted(extra))} cannot be used with type {self.type}")
         if self.type in ("email", "email_list", "url") and not self.domains:
             raise ValueError(f'type {self.type} needs "domains" (use ["*"] to allow any)')
-        if self.type == "path":
+        if self.type in ("path", "path_list"):
             if not self.under:
-                raise ValueError('type path needs "under", the folders it may use')
+                raise ValueError(f'type {self.type} needs "under", the folders it may use')
             if any(not root.startswith("/") for root in self.under):
                 raise ValueError('every folder in "under" must be an absolute path')
         if self.pattern is not None:
@@ -88,6 +103,22 @@ class ArgRule(BaseModel):
     def check(self, value: Any) -> tuple[str, str] | None:
         """Return (rule, reason) if the value breaks this rule, else None."""
         return getattr(self, f"_check_{self.type}")(value)
+
+    def _check_any(self, value: Any) -> None:
+        """No limits. The policy author chose this on purpose."""
+
+    def _check_list(self, value: Any, check_item: Any) -> tuple[str, str] | None:
+        if not isinstance(value, list):
+            return "wrong_type", "must be a list"
+        if len(value) > self.max_items:
+            return "too_many_items", f"has more than {self.max_items} items"
+        return next((problem for item in value if (problem := check_item(item))), None)
+
+    def _check_string_list(self, value: Any) -> tuple[str, str] | None:
+        return self._check_list(value, self._check_string)
+
+    def _check_path_list(self, value: Any) -> tuple[str, str] | None:
+        return self._check_list(value, self._check_path)
 
     def _check_string(self, value: Any) -> tuple[str, str] | None:
         if not isinstance(value, str):
@@ -131,14 +162,7 @@ class ArgRule(BaseModel):
         return self._check_domain(match.group(1))
 
     def _check_email_list(self, value: Any) -> tuple[str, str] | None:
-        if not isinstance(value, list) or not value:
-            return "wrong_type", "must be a list of email addresses"
-        if len(value) > self.max_items:
-            return "too_many_items", f"has more than {self.max_items} addresses"
-        for item in value:
-            if problem := self._check_email(item):
-                return problem
-        return None
+        return self._check_list(value, self._check_email)
 
     def _check_url(self, value: Any) -> tuple[str, str] | None:
         # Backslashes, spaces and control characters are read differently by
@@ -197,6 +221,8 @@ class Policy(BaseModel):
 
     version: Literal[1]
     tools: dict[str, ToolRule]
+    # Extra MCP methods to let through, such as "resources/read" or "prompts/*".
+    mcp_methods: list[str] = []
 
     def evaluate(self, tool: str, args: Any) -> Verdict:
         rule = self.tools.get(tool) if isinstance(tool, str) else None

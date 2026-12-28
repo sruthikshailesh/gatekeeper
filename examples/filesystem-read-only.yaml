@@ -1,0 +1,17 @@
+# Read-only access to one folder, for @modelcontextprotocol/server-filesystem.
+# Change /Users/you/project to your own folder.
+version: 1
+tools:
+  read_text_file:
+    args:
+      path: {type: path, under: [/Users/you/project]}
+      head: {type: number, min: 1, required: false}
+      tail: {type: number, min: 1, required: false}
+  list_directory:
+    args:
+      path: {type: path, under: [/Users/you/project]}
+  search_files:
+    args:
+      path: {type: path, under: [/Users/you/project]}
+      pattern: {type: string, max_length: 200}
+      excludePatterns: {type: string_list, required: false}
