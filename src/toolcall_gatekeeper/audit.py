@@ -10,7 +10,10 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -18,6 +21,12 @@ from typing import Any
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+    import msvcrt
 
 _START = "0" * 64
 _CONTEXT = b"gatekeeper-audit-v1:"
@@ -29,20 +38,53 @@ def _digest(entry: dict[str, Any]) -> str:
     ).hexdigest()
 
 
+@contextmanager
+def _file_lock(path: Path) -> Iterator[None]:
+    """Keep other processes on this machine from writing at the same time."""
+    with path.open("a+b") as file:
+        if fcntl:
+            fcntl.flock(file, fcntl.LOCK_EX)
+        else:
+            file.seek(0)
+            msvcrt.locking(file.fileno(), msvcrt.LK_LOCK, 1)
+        try:
+            yield
+        finally:
+            if fcntl:
+                fcntl.flock(file, fcntl.LOCK_UN)
+            else:
+                file.seek(0)
+                msvcrt.locking(file.fileno(), msvcrt.LK_UNLCK, 1)
+
+
 class AuditLog:
-    """Writes one JSON line per decision. Use one log file per process."""
+    """Writes one JSON line per decision. Several processes can share a log."""
 
     def __init__(self, path: str | Path, private_key: bytes | str) -> None:
         self.path = Path(path)
         pem = private_key.encode() if isinstance(private_key, str) else private_key
         self._key = serialization.load_pem_private_key(pem, password=None)
         self._lock = threading.Lock()
-        self._seq, self._previous = 0, _START
-        if self.path.exists():
+        self._seq, self._previous, self._size = 0, _START, 0
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self._locked():
+            self._catch_up()
+
+    @contextmanager
+    def _locked(self) -> Iterator[None]:
+        with self._lock, _file_lock(self.path.with_name(self.path.name + ".lock")):
+            yield
+
+    def _catch_up(self) -> None:
+        """Read the log again if another process has written to it."""
+        size = self.path.stat().st_size if self.path.exists() else 0
+        if size != self._size:
             self._seq, self._previous = _check_file(self.path, self._key.public_key())
+            self._size = size
 
     def write(self, **fields: Any) -> dict[str, Any]:
-        with self._lock:
+        with self._locked():
+            self._catch_up()
             entry = {
                 "seq": self._seq + 1,
                 "time": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
@@ -54,15 +96,18 @@ class AuditLog:
                 _CONTEXT + digest.encode(), padding.PKCS1v15(), hashes.SHA256()
             )
             line = {**entry, "hash": digest, "signature": base64.b64encode(signature).decode()}
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            with self.path.open("a", encoding="utf-8") as file:
-                file.write(json.dumps(line, separators=(",", ":")) + "\n")
+            with self.path.open("ab") as file:
+                file.write(json.dumps(line, separators=(",", ":")).encode() + b"\n")
+                file.flush()
+                self._size = os.fstat(file.fileno()).st_size
             self._seq, self._previous = entry["seq"], digest
             return line
 
 
 def _check_file(path: Path, public_key: Any) -> tuple[int, str]:
     seq, previous = 0, _START
+    if not path.exists():
+        raise ValueError(f"{path} is missing")
     with path.open(encoding="utf-8") as file:
         for number, text in enumerate(file, start=1):
             try:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .mcp import TOKEN_KEY
 from .tokens import ReplayStore, TokenError, TokenVerifier
 
 try:  # FastAPI reads this annotation to know what to pass in.
@@ -24,6 +25,10 @@ class ToolGuard:
     def verify(self, token: str | None, args: dict[str, Any]) -> dict[str, Any]:
         """Return the token's claims, or raise TokenError."""
         return self._verifier.verify(token, self.tool, args)
+
+    def verify_mcp(self, meta: Any, args: dict[str, Any]) -> dict[str, Any]:
+        """The same check inside an MCP server, given the call's `_meta`."""
+        return self.verify(meta.get(TOKEN_KEY) if isinstance(meta, dict) else None, args)
 
     async def __call__(self, request: Request) -> dict[str, Any]:
         """Check a FastAPI or Starlette request. Returns the verified arguments."""
