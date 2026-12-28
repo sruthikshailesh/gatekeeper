@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hmac
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 import httpx
@@ -13,6 +15,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .gate import Gatekeeper
 from .scanner import scan
+from .tokens import is_plain_json
 
 MAX_BODY_BYTES = 1_000_000
 
@@ -37,7 +40,18 @@ def create_app(
     timeout_seconds: float = 30,
 ) -> FastAPI:
     """Build the proxy. The agent never sees the tokens it sends to tools."""
-    app = FastAPI(title="Gatekeeper", docs_url=None, redoc_url=None, openapi_url=None)
+    # Redirects stay off (httpx's default), so a tool cannot bounce the token to
+    # another address. trust_env=False ignores proxy variables.
+    client = httpx.AsyncClient(transport=transport, timeout=timeout_seconds, trust_env=False)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        yield
+        await client.aclose()
+
+    app = FastAPI(
+        title="Gatekeeper", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
+    )
 
     @app.get("/health")
     async def health() -> dict[str, str]:
@@ -62,19 +76,17 @@ def create_app(
         if not url:
             return _error(501, "no_tool_url", "The policy has no url for this tool.")
         try:
-            # Redirects stay off (httpx's default), so a tool cannot bounce the
-            # token to another address. trust_env=False ignores proxy variables.
-            async with httpx.AsyncClient(
-                transport=transport, timeout=timeout_seconds, trust_env=False
-            ) as client:
-                reply = await client.post(
-                    url, json=args, headers={"Authorization": f"Bearer {decision.token}"}
-                )
+            reply = await client.post(
+                url, json=args, headers={"Authorization": f"Bearer {decision.token}"}
+            )
         except httpx.HTTPError:
             return JSONResponse({"decision": "ALLOW", "error": "tool_unreachable"}, status_code=502)
         try:
             result = reply.json()
-        except ValueError:
+            plain = is_plain_json(result)
+        except (ValueError, RecursionError):
+            plain = False
+        if not plain:
             result = reply.text
         flags = [finding.__dict__ for finding in await run_in_threadpool(_scan_result, result)]
         return JSONResponse(

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import ntpath
+import os
 import posixpath
 import re
 from dataclasses import dataclass
@@ -16,8 +17,9 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from . import command
 from .tokens import is_plain_json
 
 # Deliberately stricter than the RFCs: one plain address, no display names,
@@ -37,6 +39,7 @@ _SETTINGS = {
     "integer": {"min", "max", "one_of"},
     "number": {"min", "max", "one_of"},
     "boolean": set(),
+    "command": {"allow"},
     "email": {"domains"},
     "email_list": {"domains", "max_items"},
     "url": {"domains", "schemes"},
@@ -82,6 +85,7 @@ class ArgRule(BaseModel):
         "integer",
         "number",
         "boolean",
+        "command",
         "email",
         "email_list",
         "url",
@@ -98,6 +102,7 @@ class ArgRule(BaseModel):
     max_items: int = Field(default=20, ge=1)
     schemes: list[str] = ["https"]
     under: list[str] | None = None
+    allow: list[str] | None = None
 
     @model_validator(mode="after")
     def _settings_fit_type(self) -> ArgRule:
@@ -113,6 +118,13 @@ class ArgRule(BaseModel):
                 raise ValueError(
                     'every folder in "under" must be a full path, like /data or C:/data'
                 )
+        if self.type == "command":
+            if not self.allow:
+                raise ValueError('type command needs "allow", the commands it may run')
+            for entry in self.allow:
+                words = command.split_plain(entry.removesuffix(" *"))
+                if not words or " ".join(words) != " ".join(entry.removesuffix(" *").split()):
+                    raise ValueError(f"{entry!r} must be one plain command, without quotes")
         if self.pattern is not None:
             try:
                 re.compile(self.pattern)
@@ -120,9 +132,23 @@ class ArgRule(BaseModel):
                 raise ValueError(f"pattern is not a valid regular expression: {error}") from error
         return self
 
-    def check(self, value: Any) -> tuple[str, str] | None:
+    def check(self, value: Any, resolve_links: bool = False) -> tuple[str, str] | None:
         """Return (rule, reason) if the value breaks this rule, else None."""
-        return getattr(self, f"_check_{self.type}")(value)
+        problem = getattr(self, f"_check_{self.type}")(value)
+        if problem is None and resolve_links and self.under:
+            for path in value if isinstance(value, list) else [value]:
+                if not self._really_inside(path):
+                    return "link_leaves_folder", "is a link that leads outside the allowed folders"
+        return problem
+
+    def _really_inside(self, path: str) -> bool:
+        """The same question, after following every link on this machine."""
+        target = os.path.normcase(os.path.realpath(path))
+        for folder in self.under or []:
+            root = os.path.normcase(os.path.realpath(folder))
+            if target == root or target.startswith(root.rstrip(os.sep) + os.sep):
+                return True
+        return False
 
     def _check_any(self, value: Any) -> None:
         """No limits. The policy author chose this on purpose."""
@@ -174,6 +200,16 @@ class ArgRule(BaseModel):
 
     def _check_boolean(self, value: Any) -> tuple[str, str] | None:
         return None if isinstance(value, bool) else ("wrong_type", "must be true or false")
+
+    def _check_command(self, value: Any) -> tuple[str, str] | None:
+        if not isinstance(value, str) or len(value) > DEFAULT_MAX_LENGTH:
+            return "wrong_type", "must be text of a normal length"
+        found = command.matches(value, self.allow or [])
+        if found is None:
+            return "not_a_plain_command", (
+                "must be one plain command, without pipes, variables, wildcards or redirects"
+            )
+        return None if found else ("command_not_in_allowlist", "is not an allowed command")
 
     def _check_email(self, value: Any) -> tuple[str, str] | None:
         match = _EMAIL.fullmatch(value) if isinstance(value, str) else None
@@ -235,6 +271,8 @@ class ToolRule(BaseModel):
     # description or arguments, the tool is switched off until you review it.
     fingerprint: str | None = None
     max_per_minute: int | None = Field(default=None, ge=1)
+    # An allowed call still waits for a person to say yes.
+    ask: bool = False
     args: dict[str, ArgRule] = {}
 
 
@@ -247,8 +285,27 @@ class Policy(BaseModel):
     tools: dict[str, ToolRule]
     # Extra MCP methods to let through, such as "resources/read" or "prompts/*".
     mcp_methods: list[str] = []
+    # For `gatekeeper hook`: the folders the agent may run its own tools in.
+    working_folders: list[str] | None = None
 
-    def evaluate(self, tool: Any, args: Any) -> Verdict:
+    @field_validator("working_folders")
+    @classmethod
+    def _folders_are_full_paths(cls, folders: list[str] | None) -> list[str] | None:
+        if folders is not None:
+            ArgRule(type="path", under=folders)
+        return folders
+
+    def check_folder(self, folder: Any) -> Verdict | None:
+        """Return a refusal if the agent may not work in this folder."""
+        if self.working_folders is None:
+            return None
+        if ArgRule(type="path", under=self.working_folders).check(folder, resolve_links=True):
+            return Verdict(
+                False, "folder_not_in_allowlist", "The agent may not run its tools in this folder."
+            )
+        return None
+
+    def evaluate(self, tool: Any, args: Any, resolve_links: bool = False) -> Verdict:
         rule = self.tools.get(tool) if isinstance(tool, str) else None
         if rule is None:
             return Verdict(False, "tool_not_in_allowlist", "This tool is not in the policy.")
@@ -264,7 +321,7 @@ class Policy(BaseModel):
                 if arg_rule.required:
                     return Verdict(False, "missing_argument", f"{name!r} is required.")
                 continue
-            if problem := arg_rule.check(args[name]):
+            if problem := arg_rule.check(args[name], resolve_links):
                 return Verdict(False, problem[0], f"{name!r} {problem[1]}.")
         return Verdict(True, "allowed_by_policy", "Every argument is within the policy.")
 

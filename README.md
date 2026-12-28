@@ -7,10 +7,11 @@ AI agents read emails, web pages and documents, and any of those can hide instru
 | You have | Use | Your code changes |
 | --- | --- | --- |
 | An MCP server, local or remote, in Codex, Claude Code or another client | [`gatekeeper mcp`](#protect-an-mcp-server) | None |
+| Codex or Claude Code, and want to limit its own shell and file tools | [`gatekeeper hook`](#limit-an-agents-own-shell) | None |
 | Python tools in LangChain, the OpenAI Agents SDK or your own agent | [`@gate.protect`](#protect-python-functions) | One line per tool |
 | Tools behind an HTTP API | [`gatekeeper serve`](#protect-an-http-tool-with-tokens) and a tool guard | A few lines per tool |
 
-> **Early release (0.3).** The API may change, and nobody has independently audited the code yet.
+> **Early release (0.4).** The API may change, and nobody has independently audited the code yet.
 
 ## See the attack
 
@@ -101,7 +102,45 @@ Good to know:
 - Results that look like they hold hidden instructions reach the model with a warning attached.
 - `gatekeeper draft` records a fingerprint of each tool. If the server later changes what a tool says or takes, that tool is switched off until you review it.
 - Add `--keys` and `--audit` for a signed log. MCP servers you write yourself can then demand the token with `ToolGuard.verify_mcp(meta, args)`.
-- On every change, [an automatic test](tests/codex_check.py) runs the real Codex app and the official filesystem server with a scripted stand-in for the model. The stand-in reads a poisoned file and obeys it, and the secret stays out of reach.
+- On every change, [an automatic test](tests/codex_check.py) runs the real Codex app and the official filesystem server with a scripted stand-in for the model. The stand-in reads a poisoned file and obeys it, first with an MCP tool and then with Codex's own shell. The secret stays out of reach.
+
+## Limit an agent's own shell
+
+Coding agents have a shell and file tools of their own, which never go through an MCP server. Codex and Claude Code can run a hook before each of those calls, and `gatekeeper hook` checks the call against your policy.
+
+```yaml
+version: 1
+working_folders: [/Users/you/project]
+tools:
+  Bash:
+    args:
+      command: {type: command, allow: [git status, git diff, npm test]}
+```
+
+`git status` allows exactly that, and `git log *` allows any words after it. Pipes, variables, wildcards, redirects and second commands are always refused. `working_folders` matters too: without it, the agent could run an allowed `npm test` in a folder it filled itself.
+
+**Codex:** put this in `~/.codex/hooks.json`, then open `/hooks` in Codex and trust it. **Codex skips a hook you have not trusted, without blocking anything.**
+
+```json
+{"hooks": {"PreToolUse": [{"matcher": "^Bash$", "hooks": [
+  {"type": "command", "command": "/full/path/gatekeeper hook --policy /full/path/policy.yaml"}
+]}]}}
+```
+
+**Claude Code:** put this in `~/.claude/settings.json`. It follows the official documentation, but we have not yet tested it in Claude Code itself.
+
+```json
+{"hooks": {"PreToolUse": [{"matcher": "Bash|Read|Write|WebFetch", "hooks": [
+  {"type": "command", "command": "/full/path/gatekeeper hook --can-ask --policy /full/path/policy.yaml", "onFailure": "block"}
+]}]}}
+```
+
+Then check that it works: ask the agent to run a command that is not on your list, and make sure it is blocked. There are full policies for [Codex](examples/codex.yaml) and [Claude Code](examples/claude-code.yaml).
+
+- The hook only makes things stricter. The agent's own permission rules still apply to what it allows.
+- Gatekeeper blocks the call if it has any problem of its own. If the agent cannot start it at all, for example because the path is wrong, Codex lets the call through.
+- Only tools that match `matcher` are checked, and every matched tool must be in the policy.
+- An allowed command can still do a lot. `npm test` runs whatever is in `package.json`, which the agent may be able to edit. Keep the agent's sandbox on.
 
 ## Protect Python functions
 
@@ -116,6 +155,14 @@ def send_email(to: str, subject: str, body: str) -> str:
     """Send an email."""
     ...
 ```
+
+Mark a tool with `ask: true` to have a person approve each call, and say how to reach them:
+
+```python
+gate = Gatekeeper(load_policy("policy.yaml"), approve=lambda tool, args: ask_on_slack(tool, args))
+```
+
+Only `True` lets the call through. Without `approve`, the call is denied. In Claude Code, `gatekeeper hook --can-ask` shows its normal permission question instead. Other uses deny these calls for now.
 
 The policy finds the function by its name. A call outside the policy raises `ToolDenied` and the function never runs. Names, types and docs are kept, so you can still pass it to LangChain's `tool()` or the OpenAI Agents SDK's `function_tool()`. This guards calls made through the function, not other code in the same program.
 
@@ -222,6 +269,7 @@ A small scanner flags common hidden instructions in tool results. It is only a h
 | `email_list` | `domains` (required), `max_items` (20 by default) |
 | `url` | `domains` (required), `schemes` (`https` by default) |
 | `path`, `path_list` | `under` (required): the folders it may use. Full paths, like `/home/you/x` or `C:/Users/you/x` |
+| `command` | `allow` (required): exact shell commands, or a start followed by ` *` |
 | `any` | None. The value is not checked at all |
 
 Add `max_per_minute` to a tool to limit how often it can be called. The count is per running Gatekeeper.
@@ -232,10 +280,10 @@ Arguments are required unless you set `required: false`. In `domains`, `acme.com
 
 - **Misuse inside the policy.** If `acme.com` is allowed, a hijacked agent can still send something harmful to someone at `acme.com`.
 - **Tools without the guard.** A tool that does not check tokens can still be called directly.
-- **An agent with a shell.** Coding agents usually have their own shell and file tools, and Gatekeeper does not see those. Limit them with the agent's own sandbox and approval settings.
+- **An agent's own shell, unless you add the hook.** See [Limit an agent's own shell](#limit-an-agents-own-shell), and keep the agent's sandbox on as well.
 - **Credentials the agent already holds.** Keep real API keys in the tools, not in the agent.
 - **A stolen private key.** Whoever has `private.pem` can sign tokens.
-- **Symbolic links.** `path` checks the text of a path, not where a link on disk leads.
+- **Symbolic links, in the HTTP proxy and with `--url`.** There, `path` checks only the text of a path. `gatekeeper mcp` with a local server and `gatekeeper hook` do follow links, but a link that changes between the check and the call can still slip through. In Python, pass `resolve_links=True`.
 - **Replays across machines.** Used tokens are remembered in memory. Use `SQLiteReplayStore` if a tool runs as several processes on one machine. Several machines need a shared store of your own.
 
 Found a way through? See [SECURITY.md](SECURITY.md).
@@ -243,7 +291,7 @@ Found a way through? See [SECURITY.md](SECURITY.md).
 ## What's next
 
 - Browser sign-in for remote MCP servers
-- Human approval for risky calls
+- Human approval inside MCP clients
 - Tested policies for more MCP servers
 - A Node SDK
 

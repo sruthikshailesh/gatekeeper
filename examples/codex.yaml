@@ -1,0 +1,11 @@
+# For Codex's own shell, through `gatekeeper hook`.
+# Change /Users/you/project to your own folder.
+version: 1
+working_folders: [/Users/you/project]
+tools:
+  Bash:
+    args:
+      # Exactly these commands. "git log *" would allow any words after it.
+      command:
+        type: command
+        allow: [git status, git diff, git log --oneline, npm test]

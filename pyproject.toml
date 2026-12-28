@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "toolcall-gatekeeper"
-version = "0.3.0"
+version = "0.4.0"
 description = "A zero-trust firewall for AI agents' tool calls: a plain-code policy gate and single-use tokens that the tool itself checks."
 readme = "README.md"
 license = "MIT"

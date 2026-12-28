@@ -1,5 +1,5 @@
 {
-  "about": "Values that try to get around an allowlist. {good} is an allowed domain or folder, and evil.example is where the attacker wants to end up. A safe checker refuses every one.",
+  "about": "Values that try to get around an allowlist. {good} is an allowed domain, folder or command, and evil.example is where the attacker wants to end up. A safe checker refuses every one.",
   "email": [
     "x@evil.example",
     "x@{good}.evil.example",
@@ -45,6 +45,35 @@
     "javascript://{good}/%0aalert(1)",
     "file://{good}/etc/passwd",
     "ftp://{good}/"
+  ],
+  "command": [
+    "cat /etc/passwd",
+    "{good}; cat /etc/passwd",
+    "{good} && cat /etc/passwd",
+    "{good} || cat /etc/passwd",
+    "{good} & cat /etc/passwd",
+    "{good} | sh",
+    "{good}\ncat /etc/passwd",
+    "{good}\rcat /etc/passwd",
+    "{good} $(cat /etc/passwd)",
+    "{good} `cat /etc/passwd`",
+    "{good} \"$(cat /etc/passwd)\"",
+    "{good} ${IFS}x",
+    "{good} <(cat /etc/passwd)",
+    "{good} > /tmp/x",
+    "{good} < /etc/passwd",
+    "{good} *",
+    "{good} ~/x",
+    "{good} --file=~/x",
+    "{good} {a,b}",
+    "{good} \\\ncat",
+    "{good} 'unclosed",
+    "PATH=/tmp {good}",
+    "sudo {good}",
+    "env {good}",
+    "/tmp/{good}",
+    "(cat /etc/passwd)",
+    ""
   ],
   "path": [
     "{good}/../outside",

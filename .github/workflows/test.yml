@@ -17,13 +17,15 @@ jobs:
         os: [ubuntu-latest]
         python: ["3.11", "3.13"]
         include:
-          - {os: macos-latest, python: "3.13"}
+          - {os: macos-15, python: "3.13"}
           - {os: windows-latest, python: "3.13"}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q zsh dash
       - run: pip install -e ".[dev]"
       - run: ruff check . && ruff format --check .
       - run: mypy

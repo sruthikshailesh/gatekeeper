@@ -30,6 +30,7 @@ For anything bigger than a small fix, open an issue first.
 | `mcp.py` | The filter in front of MCP servers |
 | `remote.py` | Reaches MCP servers by URL |
 | `lint.py`, `attacks.json` | Finds wide rules, and the list of known tricks |
+| `hook.py`, `command.py` | Checks an agent's own tools, and reads shell commands |
 | `draft.py` | Writes a starter policy from a server's tools |
 | `proxy.py` | The HTTP proxy |
 | `audit.py`, `scanner.py`, `demo.py`, `cli.py` | As named |

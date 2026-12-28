@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import functools
 import inspect
 import threading
@@ -35,14 +36,27 @@ class Decision:
 
 
 class Gatekeeper:
-    """Without an issuer it only decides. With one, allowed calls get a token."""
+    """Without an issuer it only decides. With one, allowed calls get a token.
+
+    approve: called as approve(tool, args) for tools marked `ask: true`. Only a
+        return value of True lets the call through. Without it, they are denied.
+    resolve_links: also follow symbolic links when checking paths. Use it when
+        the tool runs on this machine.
+    """
 
     def __init__(
-        self, policy: Policy, issuer: TokenIssuer | None = None, audit: AuditLog | None = None
+        self,
+        policy: Policy,
+        issuer: TokenIssuer | None = None,
+        audit: AuditLog | None = None,
+        approve: Callable[[str, dict[str, Any]], bool] | None = None,
+        resolve_links: bool = False,
     ) -> None:
         self.policy = policy
         self._issuer = issuer
         self._audit = audit
+        self._approve = approve
+        self._resolve_links = resolve_links
         self._recent: dict[str, deque[float]] = defaultdict(deque)
         self._lock = threading.Lock()
 
@@ -53,11 +67,16 @@ class Gatekeeper:
         be written, this raises and no token leaves the gate.
         """
         try:
-            verdict = self.policy.evaluate(tool, args)
+            verdict = self.policy.evaluate(tool, args, self._resolve_links)
         except RecursionError:
             verdict = Verdict(False, "wrong_type", "The arguments are nested too deeply.")
         if verdict.allowed and self._over_limit(tool):
             verdict = Verdict(False, "rate_limited", "This tool was called too often. Try later.")
+        if verdict.allowed and self.policy.tools[tool].ask:
+            if self._approve is None:
+                verdict = Verdict(False, "needs_approval", "A person must approve this call.")
+            elif self._approve(tool, copy.deepcopy(args)) is not True:
+                verdict = Verdict(False, "not_approved", "A person did not approve this call.")
         token = self._issuer.issue(tool, args) if self._issuer and verdict.allowed else None
         self._log(tool, verdict, token, hash_args(args) if verdict.allowed else None)
         return Decision(
