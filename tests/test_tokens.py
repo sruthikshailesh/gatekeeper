@@ -117,3 +117,21 @@ def test_keys_are_private_and_never_overwritten(tmp_path):
         assert private.stat().st_mode & 0o077 == 0
     with pytest.raises(FileExistsError):
         write_keys(tmp_path)
+
+
+def test_small_clock_differences_are_fine(keys):
+    now = int(time.time())
+    ahead = jwt.encode(claims(iat=now + 1, exp=now + 21), keys[0], algorithm="RS256")
+    TokenVerifier(keys[1]).verify(ahead, "mail", ARGS)
+    far = jwt.encode(claims(iat=now + 60, exp=now + 80), keys[0], algorithm="RS256")
+    assert refused(TokenVerifier(keys[1]), far) == "invalid_token"
+
+
+def test_only_rsa_keys_are_accepted():
+    from cryptography.hazmat.primitives import serialization as s
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    pem = key.private_bytes(s.Encoding.PEM, s.PrivateFormat.PKCS8, s.NoEncryption())
+    with pytest.raises(ValueError):
+        TokenIssuer(pem)

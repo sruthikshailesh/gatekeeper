@@ -6,7 +6,8 @@ cd gatekeeper
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
 pytest
-ruff check . && ruff format --check .
+ruff check . && ruff format --check . && mypy
+python tests/codex_check.py   # optional: attacks the real Codex app, needs Node.js and Codex
 ```
 
 For anything bigger than a small fix, open an issue first.
@@ -27,6 +28,8 @@ For anything bigger than a small fix, open an issue first.
 | `gate.py` | Policy, then log, then token |
 | `guard.py` | The check inside a tool |
 | `mcp.py` | The filter in front of MCP servers |
+| `remote.py` | Reaches MCP servers by URL |
+| `lint.py`, `attacks.json` | Finds wide rules, and the list of known tricks |
 | `draft.py` | Writes a starter policy from a server's tools |
 | `proxy.py` | The HTTP proxy |
 | `audit.py`, `scanner.py`, `demo.py`, `cli.py` | As named |

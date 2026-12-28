@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import functools
 import inspect
+import threading
+import time
+from collections import defaultdict, deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 from .audit import AuditLog
-from .policy import Policy
-from .tokens import TokenIssuer, hash_args
+from .policy import Policy, Verdict
+from .tokens import IssuedToken, TokenIssuer, hash_args
 
 
 class ToolDenied(PermissionError):
@@ -40,15 +43,49 @@ class Gatekeeper:
         self.policy = policy
         self._issuer = issuer
         self._audit = audit
+        self._recent: dict[str, deque[float]] = defaultdict(deque)
+        self._lock = threading.Lock()
 
-    def authorize(self, tool: str, args: dict[str, Any]) -> Decision:
+    def authorize(self, tool: Any, args: Any) -> Decision:
         """Decide on one call. An allowed call comes with a single-use token.
 
         The decision is logged before the token is returned. If the log cannot
         be written, this raises and no token leaves the gate.
         """
-        verdict = self.policy.evaluate(tool, args)
+        try:
+            verdict = self.policy.evaluate(tool, args)
+        except RecursionError:
+            verdict = Verdict(False, "wrong_type", "The arguments are nested too deeply.")
+        if verdict.allowed and self._over_limit(tool):
+            verdict = Verdict(False, "rate_limited", "This tool was called too often. Try later.")
         token = self._issuer.issue(tool, args) if self._issuer and verdict.allowed else None
+        self._log(tool, verdict, token, hash_args(args) if verdict.allowed else None)
+        return Decision(
+            verdict.allowed, verdict.rule, verdict.reason, token.value if token else None
+        )
+
+    def _over_limit(self, tool: str) -> bool:
+        limit = self.policy.tools[tool].max_per_minute
+        if limit is None:
+            return False
+        now = time.monotonic()
+        with self._lock:
+            recent = self._recent[tool]
+            while recent and recent[0] <= now - 60:
+                recent.popleft()
+            if len(recent) >= limit:
+                return True
+            recent.append(now)
+            return False
+
+    def deny(self, tool: str, rule: str, reason: str) -> Decision:
+        """Record a refusal that was decided outside the policy."""
+        self._log(tool, Verdict(False, rule, reason), None, None)
+        return Decision(False, rule, reason)
+
+    def _log(
+        self, tool: Any, verdict: Verdict, token: IssuedToken | None, args_hash: str | None
+    ) -> None:
         if self._audit:
             self._audit.write(
                 tool=str(tool)[:200],
@@ -56,11 +93,8 @@ class Gatekeeper:
                 rule=verdict.rule,
                 token_issued=token is not None,
                 token_id=token.id if token else None,
-                args_sha256=hash_args(args) if verdict.allowed else None,
+                args_sha256=args_hash,
             )
-        return Decision(
-            verdict.allowed, verdict.rule, verdict.reason, token.value if token else None
-        )
 
     def protect(self, function: Callable) -> Callable:
         """Decorate a Python tool so it only runs when the policy allows the call.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import sqlite3
 import threading
@@ -20,6 +21,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 ISSUER = "gatekeeper"
 MAX_TTL_SECONDS = 30
 DEFAULT_TTL_SECONDS = 20
+CLOCK_SKEW_SECONDS = 2
 
 
 class TokenError(Exception):
@@ -39,6 +41,21 @@ def hash_args(args: dict[str, Any]) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+def is_plain_json(value: Any) -> bool:
+    """Is this only JSON types, with text keys and finite numbers?"""
+    if value is None or isinstance(value, (str, bool)):
+        return True
+    if isinstance(value, int):
+        return abs(value) < 10**1000  # far beyond any use, and safe to print
+    if isinstance(value, float):
+        return math.isfinite(value)
+    if isinstance(value, list):
+        return all(is_plain_json(item) for item in value)
+    if isinstance(value, dict):
+        return all(isinstance(key, str) and is_plain_json(item) for key, item in value.items())
+    return False
+
+
 def generate_keys() -> tuple[bytes, bytes]:
     """Return a new (private, public) RSA key pair as PEM."""
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -51,6 +68,24 @@ def generate_keys() -> tuple[bytes, bytes]:
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
     )
     return private, public
+
+
+def _pem(key: bytes | str) -> bytes:
+    return key.encode() if isinstance(key, str) else key
+
+
+def load_private_key(pem: bytes | str) -> rsa.RSAPrivateKey:
+    key = serialization.load_pem_private_key(_pem(pem), password=None)
+    if not isinstance(key, rsa.RSAPrivateKey):
+        raise ValueError("Gatekeeper needs an RSA private key. Make one with: gatekeeper init")
+    return key
+
+
+def load_public_key(pem: bytes | str) -> rsa.RSAPublicKey:
+    key = serialization.load_pem_public_key(_pem(pem))
+    if not isinstance(key, rsa.RSAPublicKey):
+        raise ValueError("Gatekeeper needs an RSA public key.")
+    return key
 
 
 def write_keys(folder: str | Path) -> tuple[Path, Path]:
@@ -79,7 +114,7 @@ class TokenIssuer:
     def __init__(self, private_key: bytes | str, ttl_seconds: int = DEFAULT_TTL_SECONDS) -> None:
         if not 1 <= ttl_seconds <= MAX_TTL_SECONDS:
             raise ValueError(f"ttl_seconds must be between 1 and {MAX_TTL_SECONDS}")
-        self._key = private_key
+        self._key = load_private_key(private_key)
         self.ttl_seconds = ttl_seconds
 
     def issue(self, tool: str, args: dict[str, Any]) -> IssuedToken:
@@ -107,12 +142,15 @@ class MemoryReplayStore:
 
     def __init__(self) -> None:
         self._used: dict[str, int] = {}
+        self._next_cleanup = 0.0
         self._lock = threading.Lock()
 
     def use(self, token_id: str, expires_at: int) -> bool:
         now = time.time()
         with self._lock:
-            self._used = {key: exp for key, exp in self._used.items() if exp >= now}
+            if now >= self._next_cleanup:
+                self._used = {key: end for key, end in self._used.items() if end >= now}
+                self._next_cleanup = now + 1
             if token_id in self._used:
                 return False
             self._used[token_id] = expires_at
@@ -150,7 +188,7 @@ class TokenVerifier:
     """Checks tokens. Needs only the public key, so it cannot create them."""
 
     def __init__(self, public_key: bytes | str, replay_store: ReplayStore | None = None) -> None:
-        self._key = public_key
+        self._key = load_public_key(public_key)
         self._replay = replay_store or MemoryReplayStore()
 
     def verify(self, token: str | None, tool: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -164,6 +202,7 @@ class TokenVerifier:
                 algorithms=["RS256"],
                 audience=tool,
                 issuer=ISSUER,
+                leeway=CLOCK_SKEW_SECONDS,
                 options={"require": ["aud", "exp", "iat", "iss", "jti", "args_sha256"]},
             )
         except jwt.ExpiredSignatureError as error:
@@ -176,11 +215,11 @@ class TokenVerifier:
             raise TokenError("invalid_token", "This token lives too long.")
         try:
             matches = claims["args_sha256"] == hash_args(args)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             matches = False
         if not matches:
             raise TokenError("args_changed", "This token is for different arguments.")
         # Last, so a failed check never burns a valid token.
-        if not self._replay.use(claims["jti"], claims["exp"]):
+        if not self._replay.use(claims["jti"], claims["exp"] + CLOCK_SKEW_SECONDS):
             raise TokenError("token_already_used", "This token was already used.")
         return claims

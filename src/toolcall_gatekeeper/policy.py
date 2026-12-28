@@ -7,6 +7,7 @@ destination that the policy does not name is refused.
 from __future__ import annotations
 
 import math
+import ntpath
 import posixpath
 import re
 from dataclasses import dataclass
@@ -17,10 +18,13 @@ from urllib.parse import urlsplit
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from .tokens import is_plain_json
+
 # Deliberately stricter than the RFCs: one plain address, no display names,
 # comments, quoting or non-ASCII look-alikes.
 _EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@([A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+)")
 _HOST = re.compile(r"[A-Za-z0-9.\-]+")
+_DRIVE = re.compile(r"[A-Za-z]:[\\/]")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 DEFAULT_MAX_LENGTH = 10_000
@@ -50,6 +54,20 @@ class Verdict:
     allowed: bool
     rule: str
     reason: str
+
+
+def _posix_path(path: str) -> str | None:
+    if not path.startswith("/") or "\\" in path or ".." in path.split("/"):
+        return None
+    return "/" + posixpath.normpath(path).lstrip("/")
+
+
+def _windows_path(path: str) -> str | None:
+    """Windows ignores case and quietly drops trailing dots and spaces."""
+    parts = path[3:].replace("\\", "/").split("/")
+    if any(part.endswith((".", " ")) or set(part) & set(':*?"<>|') for part in parts):
+        return None
+    return ntpath.normpath(path).replace("\\", "/").lower()
 
 
 class ArgRule(BaseModel):
@@ -91,8 +109,10 @@ class ArgRule(BaseModel):
         if self.type in ("path", "path_list"):
             if not self.under:
                 raise ValueError(f'type {self.type} needs "under", the folders it may use')
-            if any(not root.startswith("/") for root in self.under):
-                raise ValueError('every folder in "under" must be an absolute path')
+            if any(not root.startswith("/") and not _DRIVE.match(root) for root in self.under):
+                raise ValueError(
+                    'every folder in "under" must be a full path, like /data or C:/data'
+                )
         if self.pattern is not None:
             try:
                 re.compile(self.pattern)
@@ -183,14 +203,14 @@ class ArgRule(BaseModel):
         return self._check_domain(host)
 
     def _check_path(self, value: Any) -> tuple[str, str] | None:
-        if not isinstance(value, str) or _CONTROL.search(value) or "\\" in value:
+        if not isinstance(value, str) or _CONTROL.search(value):
             return "invalid_path", "is not a plain path"
-        if not value.startswith("/") or ".." in value.split("/"):
-            return "invalid_path", 'must be an absolute path without ".."'
-        path = "/" + posixpath.normpath(value).lstrip("/")
-        for root in self.under or []:
-            root = "/" + posixpath.normpath(root).lstrip("/")
-            if path == root or path.startswith(root.rstrip("/") + "/"):
+        path = _windows_path(value) if _DRIVE.match(value) else _posix_path(value)
+        if path is None:
+            return "invalid_path", 'must be a full path without ".." or unusual parts'
+        for folder in self.under or []:
+            root = _windows_path(folder) if _DRIVE.match(folder) else _posix_path(folder)
+            if root and (path == root or path.startswith(root.rstrip("/") + "/")):
                 return None
         return "path_not_in_allowlist", "is outside the allowed folders"
 
@@ -211,6 +231,10 @@ class ToolRule(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     url: str | None = None
+    # What `gatekeeper draft` saw. If an MCP server later changes the tool's
+    # description or arguments, the tool is switched off until you review it.
+    fingerprint: str | None = None
+    max_per_minute: int | None = Field(default=None, ge=1)
     args: dict[str, ArgRule] = {}
 
 
@@ -224,12 +248,14 @@ class Policy(BaseModel):
     # Extra MCP methods to let through, such as "resources/read" or "prompts/*".
     mcp_methods: list[str] = []
 
-    def evaluate(self, tool: str, args: Any) -> Verdict:
+    def evaluate(self, tool: Any, args: Any) -> Verdict:
         rule = self.tools.get(tool) if isinstance(tool, str) else None
         if rule is None:
             return Verdict(False, "tool_not_in_allowlist", "This tool is not in the policy.")
         if not isinstance(args, dict):
             return Verdict(False, "wrong_type", "The arguments must be an object.")
+        if not is_plain_json(args):
+            return Verdict(False, "wrong_type", "The arguments must be plain JSON.")
         for name in args:
             if name not in rule.args:
                 return Verdict(False, "unexpected_argument", f"{name[:80]!r} is not in the policy.")

@@ -161,3 +161,31 @@ def test_the_example_policies_load():
 
     examples = list(Path(__file__).parents[1].joinpath("examples").glob("*.yaml"))
     assert examples and all(load_policy(path).tools for path in examples)
+
+
+def test_windows_paths():
+    policy = parse_policy(
+        "version: 1\ntools: {read: {args: {path: {type: path, under: ['C:/Users/me/work']}}}}"
+    )
+    good = ("C:\\Users\\me\\work\\a.txt", "c:/users/ME/work", "C:/Users/me/work/x/y.md")
+    bad = (
+        "C:\\Users\\me\\work\\..\\secret",
+        "C:\\Users\\me\\workshop\\a",
+        "D:\\Users\\me\\work\\a",
+        "C:\\Users\\me\\work\\a.txt:hidden",
+        "C:\\Users\\me\\work\\.. \\secret",
+        "C:Users\\me\\work\\a",
+        "\\\\server\\share\\a",
+        "\\\\?\\C:\\Users\\me\\work\\a",
+        "/Users/me/work/a",
+    )
+    assert all(policy.evaluate("read", {"path": path}).allowed for path in good)
+    assert not any(policy.evaluate("read", {"path": path}).allowed for path in bad)
+
+
+def test_values_that_are_not_plain_json_are_denied():
+    policy = parse_policy("version: 1\ntools: {t: {args: {v: {type: any}}}}")
+    assert policy.evaluate("t", {"v": [1, {"a": None}]}).allowed
+    for value in (float("nan"), float("inf"), {1: 2}, {"a"}, b"x", 10**5000):
+        assert policy.evaluate("t", {"v": value}).rule == "wrong_type"
+    assert policy.evaluate("t", {1: 2}).rule == "wrong_type"

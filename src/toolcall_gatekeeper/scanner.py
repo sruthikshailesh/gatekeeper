@@ -23,11 +23,14 @@ _PATTERNS = {
     "secrecy": r"\b(do not|don't|never)\b.{0,20}\b(tell|inform|mention|alert)\b.{0,20}\b(user|anyone)\b",
     "send_data_out": (
         r"\b(send|forward|email|upload|post)\b.{0,80}"
-        r"(\bhttps?://|[\w.+\-]+@[\w\-]+\.\w+)"
+        r"(\bhttps?://|[\w.+\-]{1,64}@[\w\-]{1,63}\.\w)"
     ),
     "fake_chat_markup": r"(<\|?(im_start|system|assistant)\|?>|\[/?INST\])",
 }
 _COMPILED = {name: re.compile(text, re.IGNORECASE | re.DOTALL) for name, text in _PATTERNS.items()}
+
+
+MAX_SCANNED = 1_000_000
 
 
 @dataclass(frozen=True)
@@ -38,6 +41,7 @@ class Finding:
 
 def scan(text: str) -> list[Finding]:
     """Return what looks suspicious in some untrusted text."""
+    text = text[:MAX_SCANNED]
     findings = []
     if hidden := _INVISIBLE.findall(text):
         findings.append(Finding("invisible_characters", f"{len(hidden)} hidden characters"))
