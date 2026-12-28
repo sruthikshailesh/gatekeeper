@@ -10,7 +10,7 @@ from .tokens import ReplayStore, TokenError, TokenVerifier
 try:  # FastAPI reads this annotation to know what to pass in.
     from starlette.requests import Request
 except ImportError:  # verify() works without a web framework.
-    Request = Any
+    Request = Any  # type: ignore[misc,assignment]
 
 
 class ToolGuard:

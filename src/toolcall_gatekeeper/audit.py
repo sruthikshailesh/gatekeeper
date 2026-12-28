@@ -11,22 +11,33 @@ import base64
 import hashlib
 import json
 import os
+import sys
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding
 
-try:
-    import fcntl
-except ImportError:  # Windows
-    fcntl = None
+from .tokens import load_private_key, load_public_key
+
+if sys.platform == "win32":
     import msvcrt
+
+    def _lock_file(file: IO[bytes], lock: bool) -> None:
+        file.seek(0)
+        msvcrt.locking(file.fileno(), msvcrt.LK_LOCK if lock else msvcrt.LK_UNLCK, 1)
+
+else:
+    import fcntl
+
+    def _lock_file(file: IO[bytes], lock: bool) -> None:
+        fcntl.flock(file, fcntl.LOCK_EX if lock else fcntl.LOCK_UN)
+
 
 _START = "0" * 64
 _CONTEXT = b"gatekeeper-audit-v1:"
@@ -42,19 +53,11 @@ def _digest(entry: dict[str, Any]) -> str:
 def _file_lock(path: Path) -> Iterator[None]:
     """Keep other processes on this machine from writing at the same time."""
     with path.open("a+b") as file:
-        if fcntl:
-            fcntl.flock(file, fcntl.LOCK_EX)
-        else:
-            file.seek(0)
-            msvcrt.locking(file.fileno(), msvcrt.LK_LOCK, 1)
+        _lock_file(file, True)
         try:
             yield
         finally:
-            if fcntl:
-                fcntl.flock(file, fcntl.LOCK_UN)
-            else:
-                file.seek(0)
-                msvcrt.locking(file.fileno(), msvcrt.LK_UNLCK, 1)
+            _lock_file(file, False)
 
 
 class AuditLog:
@@ -62,8 +65,7 @@ class AuditLog:
 
     def __init__(self, path: str | Path, private_key: bytes | str) -> None:
         self.path = Path(path)
-        pem = private_key.encode() if isinstance(private_key, str) else private_key
-        self._key = serialization.load_pem_private_key(pem, password=None)
+        self._key = load_private_key(private_key)
         self._lock = threading.Lock()
         self._seq, self._previous, self._size = 0, _START, 0
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -79,7 +81,11 @@ class AuditLog:
         """Read the log again if another process has written to it."""
         size = self.path.stat().st_size if self.path.exists() else 0
         if size != self._size:
-            self._seq, self._previous = _check_file(self.path, self._key.public_key())
+            if size < self._size:
+                raise ValueError(f"{self.path} got shorter, so entries were removed")
+            self._seq, self._previous = _check_file(
+                self.path, self._key.public_key(), self._seq, self._previous, self._size
+            )
             self._size = size
 
     def write(self, **fields: Any) -> dict[str, Any]:
@@ -87,7 +93,7 @@ class AuditLog:
             self._catch_up()
             entry = {
                 "seq": self._seq + 1,
-                "time": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+                "time": datetime.now(UTC).isoformat(timespec="milliseconds"),
                 **fields,
                 "previous": self._previous,
             }
@@ -104,12 +110,15 @@ class AuditLog:
             return line
 
 
-def _check_file(path: Path, public_key: Any) -> tuple[int, str]:
-    seq, previous = 0, _START
+def _check_file(
+    path: Path, public_key: Any, seq: int = 0, previous: str = _START, offset: int = 0
+) -> tuple[int, str]:
+    """Check every entry after `offset`, where `seq` and `previous` were the last ones."""
     if not path.exists():
         raise ValueError(f"{path} is missing")
-    with path.open(encoding="utf-8") as file:
-        for number, text in enumerate(file, start=1):
+    with path.open("rb") as file:
+        file.seek(offset)
+        for number, text in enumerate(file, start=seq + 1):
             try:
                 line = json.loads(text)
                 signature = base64.b64decode(line.pop("signature"), validate=True)
@@ -131,5 +140,4 @@ def _check_file(path: Path, public_key: Any) -> tuple[int, str]:
 
 def verify_audit_log(path: str | Path, public_key: bytes | str) -> int:
     """Return how many entries are intact, or raise ValueError at the first bad one."""
-    pem = public_key.encode() if isinstance(public_key, str) else public_key
-    return _check_file(Path(path), serialization.load_pem_public_key(pem))[0]
+    return _check_file(Path(path), load_public_key(public_key))[0]

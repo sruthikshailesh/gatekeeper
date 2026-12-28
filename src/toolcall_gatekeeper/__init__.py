@@ -7,7 +7,7 @@ from .policy import Policy, PolicyError, load_policy
 from .scanner import scan
 from .tokens import MemoryReplayStore, SQLiteReplayStore, TokenError, TokenIssuer, TokenVerifier
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "AuditLog",

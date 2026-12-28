@@ -15,15 +15,31 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        python: ["3.10", "3.13"]
+        python: ["3.11", "3.13"]
         include:
           - {os: macos-latest, python: "3.13"}
           - {os: windows-latest, python: "3.13"}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
       - run: pip install -e ".[dev]"
       - run: ruff check . && ruff format --check .
+      - run: mypy
       - run: pytest
+
+  codex:
+    name: Attack the real Codex app
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - run: npm install -g @openai/codex@0.180.0
+      - run: pip install -e .
+      - run: python tests/codex_check.py

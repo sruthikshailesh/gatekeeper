@@ -8,7 +8,7 @@ import subprocess
 import threading
 from typing import Any
 
-from .mcp import parse
+from .mcp import fingerprint, parse
 
 _OLD, _NEW = "2025-11-25", "2026-07-28"
 _SIMPLE = {"string": "string", "integer": "integer", "number": "number", "boolean": "boolean"}
@@ -22,17 +22,19 @@ class _Client:
         self._next_id = 0
         self._lines: queue.Queue[bytes | None] = queue.Queue()
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        assert self.process.stdin and self.process.stdout
+        self._stdin, self._stdout = self.process.stdin, self.process.stdout
         threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self) -> None:
-        for line in self.process.stdout:
+        for line in self._stdout:
             self._lines.put(line)
         self._lines.put(None)
 
     def send(self, message: dict) -> None:
         try:
-            self.process.stdin.write(json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
-            self.process.stdin.flush()
+            self._stdin.write(json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
+            self._stdin.flush()
         except OSError as error:
             raise ValueError("The server stopped before it answered.") from error
 
@@ -134,7 +136,7 @@ def draft_policy(tools: list[dict[str, Any]], allow: list[str]) -> str:
         schema = schema if isinstance(schema, dict) else {}
         arguments = schema.get("properties")
         required = schema.get("required") or []
-        block = [f"  {json.dumps(name)}:"]
+        block = [f"  {json.dumps(name)}:", f'    fingerprint: "{fingerprint(tool)}"']
         if isinstance(arguments, dict) and arguments:
             block.append("    args:")
             for key, value in arguments.items():

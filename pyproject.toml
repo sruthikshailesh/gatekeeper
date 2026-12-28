@@ -4,19 +4,20 @@ build-backend = "hatchling.build"
 
 [project]
 name = "toolcall-gatekeeper"
-version = "0.2.0"
+version = "0.3.0"
 description = "A zero-trust firewall for AI agents' tool calls: a plain-code policy gate and single-use tokens that the tool itself checks."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 authors = [{ name = "Sruthik Shailesh" }, { name = "Team Gatekeeper" }]
 keywords = ["ai-agents", "prompt-injection", "security", "mcp", "codex", "tool-calling", "zero-trust", "jwt"]
 dependencies = ["pydantic>=2.6", "PyJWT[crypto]>=2.8", "PyYAML>=6.0"]
 
 [project.optional-dependencies]
 server = ["fastapi>=0.110", "httpx>=0.27", "uvicorn>=0.29"]
-dev = ["toolcall-gatekeeper[server]", "mcp>=2", "pytest>=8", "ruff>=0.5"]
+remote = ["mcp>=2.4,<3"]
+dev = ["toolcall-gatekeeper[server,remote]", "hypothesis>=6", "mypy>=1.10", "types-PyYAML", "pytest>=8", "ruff>=0.5"]
 
 [project.scripts]
 gatekeeper = "toolcall_gatekeeper.cli:main"
@@ -31,5 +32,13 @@ packages = ["src/toolcall_gatekeeper"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
+[tool.mypy]
+files = ["src"]
+check_untyped_defs = true
+warn_unused_ignores = true
+
 [tool.ruff]
 line-length = 100
+
+[tool.ruff.lint]
+extend-ignore = ["TRY004"]  # a wrong key or value is a ValueError here

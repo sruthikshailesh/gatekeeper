@@ -56,6 +56,16 @@ def _check(options: argparse.Namespace) -> int:
     return 0 if verdict.allowed else 1
 
 
+def _lint(options: argparse.Namespace) -> int:
+    from .lint import lint
+
+    problems = lint(load_policy(options.policy))
+    for problem in problems:
+        print(f"- {problem}")
+    print(f"{len(problems)} to look at" if problems else "Nothing stood out")
+    return 1 if problems else 0
+
+
 def _serve(options: argparse.Namespace) -> int:
     import uvicorn
 
@@ -84,7 +94,14 @@ def _mcp(options: argparse.Namespace) -> int:
         audit = AuditLog(options.audit, key) if options.audit else None
     elif options.audit:
         raise PolicyError("--audit needs --keys, because every log entry is signed.")
-    code = run(Gatekeeper(policy, issuer, audit), _command(options))
+    gate = Gatekeeper(policy, issuer, audit)
+    if options.url:
+        from .mcp import McpFilter
+        from .remote import read_headers, run_remote
+
+        code = run_remote(McpFilter(gate), options.url, read_headers(options.header_env))
+    else:
+        code = run(gate, _command(options))
     # A normal exit can crash while another thread is still waiting on stdin.
     sys.stderr.flush()
     os._exit(code & 0xFF)
@@ -94,14 +111,22 @@ def _draft(options: argparse.Namespace) -> int:
     from .draft import draft_policy, list_tools
 
     allow = [name for name in options.tools.split(",") if name]
-    print(draft_policy(list_tools(_command(options)), allow), end="")
+    if options.url:
+        from .remote import check_url, read_headers
+
+        read_headers(options.header_env)  # fail early, with a clear message
+        module = [sys.executable, "-m", "toolcall_gatekeeper.remote"]
+        command = [*module, check_url(options.url), *options.header_env]
+    else:
+        command = _command(options)
+    print(draft_policy(list_tools(command), allow), end="")
     return 0
 
 
 def _command(options: argparse.Namespace) -> list[str]:
     command = options.command[1:] if options.command[:1] == ["--"] else options.command
     if not command:
-        raise PolicyError("Add the server's command after --")
+        raise PolicyError("Add the server's command after --, or use --url")
     found = shutil.which(command[0])  # finds npx.cmd on Windows too
     if not found:
         raise PolicyError(f"Could not find the command {command[0]}")
@@ -118,6 +143,17 @@ def _demo(_: argparse.Namespace) -> int:
     from .demo import run
 
     return 0 if run() else 1
+
+
+def _add_url(command: argparse.ArgumentParser) -> None:
+    command.add_argument("--url", help="reach the server at this address instead")
+    command.add_argument(
+        "--header-env",
+        action="append",
+        default=[],
+        metavar="NAME=VARIABLE",
+        help="with --url: send a header whose value is in an environment variable",
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -143,6 +179,9 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("args", help="the arguments, as JSON")
     check.add_argument("--policy", default="policy.yaml")
 
+    lint = add("lint", _lint, "Look for rules that allow more than they should.")
+    lint.add_argument("--policy", default="policy.yaml")
+
     serve = add("serve", _serve, "Run the proxy.")
     serve.add_argument("--policy", default="policy.yaml")
     serve.add_argument("--keys", default="keys", help="folder with private.pem")
@@ -155,10 +194,12 @@ def main(argv: list[str] | None = None) -> int:
     mcp.add_argument("--policy", default="policy.yaml")
     mcp.add_argument("--keys", help="folder with private.pem, to send tokens and sign the log")
     mcp.add_argument("--audit", help="audit log file (needs --keys)")
+    _add_url(mcp)
     mcp.add_argument("command", nargs=argparse.REMAINDER, help="-- then the server's command")
 
     draft = add("draft", _draft, "Write a starter policy from an MCP server's tools.")
     draft.add_argument("--tools", default="", help="tools to switch on, separated by commas")
+    _add_url(draft)
     draft.add_argument("command", nargs=argparse.REMAINDER, help="-- then the server's command")
 
     audit = add("verify-log", _audit, "Check that an audit log was not changed.")
@@ -169,9 +210,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return options.action(options)
     except ModuleNotFoundError as error:
-        if error.name not in ("fastapi", "httpx", "uvicorn"):
+        extra = {"fastapi": "server", "httpx": "server", "uvicorn": "server"}
+        extra |= {"anyio": "remote", "mcp": "remote", "mcp_types": "remote"}
+        if error.name not in extra:
             raise
-        print("This command needs the [server] extra. See the README.", file=sys.stderr)
+        print(f"This needs the [{extra[error.name]}] extra. See the README.", file=sys.stderr)
     except (OSError, ValueError) as error:
         print(f"Error: {error}", file=sys.stderr)
     return 2

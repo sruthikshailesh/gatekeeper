@@ -6,15 +6,15 @@ AI agents read emails, web pages and documents, and any of those can hide instru
 
 | You have | Use | Your code changes |
 | --- | --- | --- |
-| An MCP server in Codex, Claude Code or another client | [`gatekeeper mcp`](#protect-an-mcp-server) | None |
+| An MCP server, local or remote, in Codex, Claude Code or another client | [`gatekeeper mcp`](#protect-an-mcp-server) | None |
 | Python tools in LangChain, the OpenAI Agents SDK or your own agent | [`@gate.protect`](#protect-python-functions) | One line per tool |
 | Tools behind an HTTP API | [`gatekeeper serve`](#protect-an-http-tool-with-tokens) and a tool guard | A few lines per tool |
 
-> **Early release (0.2).** The API may change, and nobody has independently audited the code yet.
+> **Early release (0.3).** The API may change, and nobody has independently audited the code yet.
 
 ## See the attack
 
-You need Python 3.10 or newer.
+You need Python 3.11 or newer.
 
 ```bash
 pip install "toolcall-gatekeeper[server] @ git+https://github.com/sruthikshailesh/gatekeeper"
@@ -42,7 +42,7 @@ The servers, policy checks and tokens are real. The agent is a script that plays
 
 ## Protect an MCP server
 
-Gatekeeper sits between your AI client and any MCP server that runs as a local command. The model only sees the tools you allow, and every call is checked before it reaches the server.
+Gatekeeper sits between your AI client and an MCP server. The model only sees the tools you allow, and every call is checked before it reaches the server.
 
 **1. Draft a policy from the server's own tools**
 
@@ -53,7 +53,15 @@ gatekeeper draft --tools read_text_file,list_directory -- \
 
 Open `policy.yaml` and replace every `EDIT-ME`. The tools you did not name are there too, commented out. Until you edit it, the draft allows no folders or domains. There is a finished one in [`examples/`](examples/filesystem-read-only.yaml).
 
-**2. Put `gatekeeper mcp --policy ... --` in front of the server's command**
+**2. Check the policy**
+
+```bash
+gatekeeper lint --policy policy.yaml
+```
+
+It points out rules that allow more than they should, such as a whole disk, any domain or unchecked text, and tries [known tricks](src/toolcall_gatekeeper/attacks.json) against your allowlists.
+
+**3. Put `gatekeeper mcp --policy ... --` in front of the server's command**
 
 Codex:
 
@@ -69,7 +77,16 @@ claude mcp add files -- gatekeeper mcp --policy /full/path/policy.yaml -- \
   npx -y @modelcontextprotocol/server-filesystem /Users/you/project
 ```
 
-Remove the old, unprotected entry for that server, or the agent can still use it.
+If you installed Gatekeeper in a virtual environment, use its full path (`which gatekeeper`), because the client may not see it otherwise. Remove the old, unprotected entry for that server, or the agent can still use it.
+
+**Servers with a URL** need the `remote` extra (`toolcall-gatekeeper[remote]`). Use `--url` in place of the command, and keep the secret in an environment variable:
+
+```bash
+gatekeeper mcp --policy policy.yaml --url https://mcp.example.com/mcp \
+  --header-env Authorization=MY_MCP_TOKEN    # holds "Bearer ..."
+```
+
+Browser sign-in (OAuth) is not supported yet.
 
 When a call is blocked, the model gets a clear reason:
 
@@ -82,8 +99,9 @@ Good to know:
 - It works with the 2026-07-28 version of MCP and with the older handshake versions.
 - Resources, prompts and requests from the server to the client are off. Turn on what you need, for example `mcp_methods: ["resources/*"]`.
 - Results that look like they hold hidden instructions reach the model with a warning attached.
+- `gatekeeper draft` records a fingerprint of each tool. If the server later changes what a tool says or takes, that tool is switched off until you review it.
 - Add `--keys` and `--audit` for a signed log. MCP servers you write yourself can then demand the token with `ToolGuard.verify_mcp(meta, args)`.
-- Servers you reach by URL are not supported yet.
+- On every change, [an automatic test](tests/codex_check.py) runs the real Codex app and the official filesystem server with a scripted stand-in for the model. The stand-in reads a poisoned file and obeys it, and the secret stays out of reach.
 
 ## Protect Python functions
 
@@ -203,8 +221,10 @@ A small scanner flags common hidden instructions in tool results. It is only a h
 | `email` | `domains` (required) |
 | `email_list` | `domains` (required), `max_items` (20 by default) |
 | `url` | `domains` (required), `schemes` (`https` by default) |
-| `path`, `path_list` | `under` (required): the folders it may use. Paths like `/home/you/x`, not Windows paths |
+| `path`, `path_list` | `under` (required): the folders it may use. Full paths, like `/home/you/x` or `C:/Users/you/x` |
 | `any` | None. The value is not checked at all |
+
+Add `max_per_minute` to a tool to limit how often it can be called. The count is per running Gatekeeper.
 
 Arguments are required unless you set `required: false`. In `domains`, `acme.com` matches only itself, `*.acme.com` matches its subdomains, and `*` matches anything.
 
@@ -212,7 +232,7 @@ Arguments are required unless you set `required: false`. In `domains`, `acme.com
 
 - **Misuse inside the policy.** If `acme.com` is allowed, a hijacked agent can still send something harmful to someone at `acme.com`.
 - **Tools without the guard.** A tool that does not check tokens can still be called directly.
-- **An agent with a shell.** If it can run any command, it can start an MCP server itself and skip Gatekeeper. Limit its shell as well.
+- **An agent with a shell.** Coding agents usually have their own shell and file tools, and Gatekeeper does not see those. Limit them with the agent's own sandbox and approval settings.
 - **Credentials the agent already holds.** Keep real API keys in the tools, not in the agent.
 - **A stolen private key.** Whoever has `private.pem` can sign tokens.
 - **Symbolic links.** `path` checks the text of a path, not where a link on disk leads.
@@ -222,7 +242,7 @@ Found a way through? See [SECURITY.md](SECURITY.md).
 
 ## What's next
 
-- MCP servers reached by URL
+- Browser sign-in for remote MCP servers
 - Human approval for risky calls
 - Tested policies for more MCP servers
 - A Node SDK
