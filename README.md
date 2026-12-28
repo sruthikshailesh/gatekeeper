@@ -110,13 +110,14 @@ Coding agents have a shell and file tools of their own, which never go through a
 
 ```yaml
 version: 1
+working_folders: [/Users/you/project]
 tools:
   Bash:
     args:
       command: {type: command, allow: [git status, git diff, npm test]}
 ```
 
-`git status` allows exactly that, and `git log *` allows any words after it. Pipes, variables, wildcards, redirects and second commands are always refused.
+`git status` allows exactly that, and `git log *` allows any words after it. Pipes, variables, wildcards, redirects and second commands are always refused. `working_folders` matters too: without it, the agent could run an allowed `npm test` in a folder it filled itself.
 
 **Codex:** put this in `~/.codex/hooks.json`, then open `/hooks` in Codex and trust it. **Codex skips a hook you have not trusted, without blocking anything.**
 

@@ -92,6 +92,19 @@ tools:
     assert strict.authorize("Read", {"path": [new, link]}).rule == "link_leaves_folder"
 
 
+def test_the_agent_must_stay_in_its_folder(tmp_path):
+    (tmp_path / "work").mkdir()
+    folder = json.dumps(str(tmp_path / "work"))
+    policy = parse_policy(f"working_folders: [{folder}]\n{POLICY}")
+    status = json.loads(event("Bash", command="git status"))
+    for cwd, code in ((tmp_path / "work", 0), (tmp_path, 2), (tmp_path / "work/..", 2), (None, 2)):
+        status["cwd"] = str(cwd) if cwd else None
+        result = check_event(Gatekeeper(policy), json.dumps(status).encode())
+        assert result[0] == code, cwd
+    with pytest.raises(PolicyError):
+        parse_policy(f"working_folders: [relative]\n{POLICY}")
+
+
 def test_command_policies_are_checked_when_loaded():
     for allow in ("[]", "['*']", "['git status; id']", "['git  \"a b\"']", "['a * b']"):
         with pytest.raises(PolicyError):
@@ -99,4 +112,4 @@ def test_command_policies_are_checked_when_loaded():
                 f"version: 1\ntools: {{t: {{args: {{c: {{type: command, allow: {allow}}}}}}}}}"
             )
     wide = "version: 1\ntools: {t: {args: {c: {type: command, allow: ['git *', 'find . *']}}}}"
-    assert len(lint(parse_policy(wide))) == 2
+    assert len(lint(parse_policy(wide))) == 3

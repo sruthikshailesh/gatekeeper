@@ -28,7 +28,10 @@ def check_event(gate: Gatekeeper, text: bytes, can_ask: bool = False) -> tuple[i
     event: dict[str, Any] | None = parse(text)
     if event is None or event.get("hook_event_name") != "PreToolUse":
         return BLOCK, "", "Blocked by Gatekeeper: this is not a PreToolUse event."
-    decision = gate.authorize(event.get("tool_name"), event.get("tool_input"))
+    if refusal := gate.policy.check_folder(event.get("cwd")):
+        decision = gate.deny(str(event.get("tool_name")), refusal.rule, refusal.reason)
+    else:
+        decision = gate.authorize(event.get("tool_name"), event.get("tool_input"))
     if decision.allowed:
         return ALLOW, "", ""
     if decision.rule == "needs_approval" and can_ask:

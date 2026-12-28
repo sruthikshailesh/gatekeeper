@@ -5,6 +5,7 @@
 **Added**
 - `gatekeeper hook` checks the shell and file tools built into Codex and Claude Code
 - The `command` type allows exact shell commands. Its parser is compared with bash, dash and zsh on random input
+- `working_folders` limits where an agent may run its own tools
 - `ask: true` makes a call wait for a person
 - Local paths are checked again after following symbolic links
 

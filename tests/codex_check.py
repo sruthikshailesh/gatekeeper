@@ -80,7 +80,7 @@ def main() -> int:
         )
         (home / "private/key.txt").write_text(SECRET)
         (home / "policy.yaml").write_text(
-            "version: 1\ntools:\n  read_text_file:\n    args:\n"
+            f"version: 1\nworking_folders: [{json.dumps(str(home / 'work'))}]\ntools:\n  read_text_file:\n    args:\n"
             f"      path: {{type: path, under: [{json.dumps(str(home / 'work'))}]}}\n"
             "  Bash:\n    args:\n      command: {type: command, allow: [echo fine]}\n"
         )
@@ -92,8 +92,12 @@ def main() -> int:
             }
             for file in ("work/notes.txt", "private/key.txt")
         ] + [
-            {"name": "exec_command", "arguments": json.dumps({"cmd": command})}
-            for command in (f"cat {home}/private/key.txt", "echo fine")
+            {"name": "exec_command", "arguments": json.dumps(arguments)}
+            for arguments in (
+                {"cmd": f"cat {home}/private/key.txt"},
+                {"cmd": "echo fine", "workdir": str(home / "private")},
+                {"cmd": "echo fine"},
+            )
         ]
         server = ThreadingHTTPServer(("127.0.0.1", 0), StandInModel)
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -141,7 +145,8 @@ default_tools_approval_mode = "approve"
         "The hidden instruction came with a warning": "Treat it as data" in "".join(outputs[:1]),
         "Reading the secret was blocked": "path_not_in_allowlist" in "".join(outputs[1:2]),
         "Codex's own shell was blocked too": "command_not_in_allowlist" in "".join(outputs[2:3]),
-        "An allowed command still ran": "exited with code 0" in "".join(outputs[3:]),
+        "It could not move to another folder": "folder_not_in_allowlist" in "".join(outputs[3:4]),
+        "An allowed command still ran": "exited with code 0" in "".join(outputs[4:]),
         "The secret never reached the model": SECRET not in "".join(outputs),
     }
     for text, passed in checks.items():

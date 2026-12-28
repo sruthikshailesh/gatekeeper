@@ -17,7 +17,7 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from . import command
 from .tokens import is_plain_json
@@ -285,6 +285,25 @@ class Policy(BaseModel):
     tools: dict[str, ToolRule]
     # Extra MCP methods to let through, such as "resources/read" or "prompts/*".
     mcp_methods: list[str] = []
+    # For `gatekeeper hook`: the folders the agent may run its own tools in.
+    working_folders: list[str] | None = None
+
+    @field_validator("working_folders")
+    @classmethod
+    def _folders_are_full_paths(cls, folders: list[str] | None) -> list[str] | None:
+        if folders is not None:
+            ArgRule(type="path", under=folders)
+        return folders
+
+    def check_folder(self, folder: Any) -> Verdict | None:
+        """Return a refusal if the agent may not work in this folder."""
+        if self.working_folders is None:
+            return None
+        if ArgRule(type="path", under=self.working_folders).check(folder, resolve_links=True):
+            return Verdict(
+                False, "folder_not_in_allowlist", "The agent may not run its tools in this folder."
+            )
+        return None
 
     def evaluate(self, tool: Any, args: Any, resolve_links: bool = False) -> Verdict:
         rule = self.tools.get(tool) if isinstance(tool, str) else None

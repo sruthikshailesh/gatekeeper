@@ -1,5 +1,7 @@
 # For Codex's own shell, through `gatekeeper hook`.
+# Change /Users/you/project to your own folder.
 version: 1
+working_folders: [/Users/you/project]
 tools:
   Bash:
     args:

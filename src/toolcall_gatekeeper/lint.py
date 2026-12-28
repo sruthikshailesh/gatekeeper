@@ -69,6 +69,11 @@ def lint(policy: Policy) -> list[str]:
             )
         for name, arg in rule.args.items():
             problems += [f"{tool}.{name}: {text}" for text in _lint_arg(name, arg)]
+        if policy.working_folders is None and any(arg.allow for arg in rule.args.values()):
+            problems.append(
+                f"{tool}: set working_folders, or the agent can run these commands in any folder, "
+                "including one it filled itself"
+            )
     for method in policy.mcp_methods:
         if method in ("*", "sampling/*", "sampling/createMessage"):
             problems.append(f"mcp_methods: {method} lets the server send prompts to your model")
